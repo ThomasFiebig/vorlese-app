@@ -1,0 +1,1350 @@
+'use strict';
+
+/* =====================================================================
+   Vorlese-Freund – Prototyp
+   ---------------------------------------------------------------------
+   Aufbau dieser Datei:
+     1. Logik     – reine Funktionen ohne Browser-Abhängigkeit
+                    (Umblätter-Erkennung, Textaufbereitung, Hash, …).
+                    Diese Teile werden mit test/logik-test.js in Node geprüft.
+     2. Speicher  – IndexedDB: Cache (Text + Audio) und Seitenzähler
+     3. Stimme    – austauschbare Vorlese-Stimme (jetzt Web Speech API)
+     4. Kamera    – Livebild, Bildvergleich, Standbild
+     5. Texterkennung – Tesseract.js (lokal)
+     6. App       – Ablaufsteuerung und Oberfläche
+   ===================================================================== */
+
+
+/* =====================================================================
+   1. LOGIK (testbar)
+   ===================================================================== */
+const Logik = (() => {
+
+  /** Wandelt RGBA-Pixel (Canvas) in Graustufen um. */
+  function zuGrau(rgba, ziel) {
+    const n = rgba.length / 4;
+    const out = ziel || new Uint8Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) {
+      // Gewichtung nach Helligkeitsempfinden
+      out[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+    }
+    return out;
+  }
+
+  /** Mittlere absolute Pixel-Differenz zweier Graustufenbilder (0–255). */
+  function bildDifferenz(a, b) {
+    if (!a || !b || a.length !== b.length || a.length === 0) return 0;
+    let summe = 0;
+    for (let i = 0; i < a.length; i++) summe += Math.abs(a[i] - b[i]);
+    return summe / a.length;
+  }
+
+  /**
+   * Rechnet die Empfindlichkeit (1 = träge … 10 = sehr empfindlich)
+   * in Schwellwerte für die Pixel-Differenz um.
+   */
+  function schwellenAusEmpfindlichkeit(stufe) {
+    const s = Math.min(10, Math.max(1, Number(stufe) || 5));
+    const bewegung = 30 - s * 2;            // Stufe 5 → 20, Stufe 10 → 10, Stufe 1 → 28
+    const ruhe = Math.max(4, bewegung * 0.5);   // Handy in der Hand wackelt immer etwas
+    return { bewegung, ruhe };
+  }
+
+  /**
+   * Umblätter-Erkenner als kleine Zustandsmaschine.
+   *   "wartet"   – Seite liegt, wir warten auf Bewegung (Umblättern)
+   *   "bewegung" – es bewegt sich etwas; wir warten auf Ruhe
+   * Erst starke Bewegung (mind. 2 Bilder hintereinander), dann `ruheMs`
+   * ohne Bewegung → Rückgabe "aufnehmen".
+   *
+   * Selbstlernend: Der Erkenner merkt sich das normale Grundrauschen
+   * (z. B. Handy in der Hand wackelt leicht) und hebt die Schwellen
+   * entsprechend an. In einer Halterung bleiben die eingestellten Werte.
+   */
+  class UmblaetterErkenner {
+    constructor({ bewegung = 20, ruhe = 6, ruheMs = 700, minBewegungsBilder = 2 } = {}) {
+      this.bewegung = bewegung;
+      this.ruhe = ruhe;
+      this.ruheMs = ruheMs;
+      this.minBewegungsBilder = minBewegungsBilder;
+      this.verlauf = [];            // letzte Messwerte (ca. 6 s)
+      this.grund = 0;               // geschätztes Grundrauschen
+      this.effRuhe = ruhe;          // tatsächlich verwendete Schwellen
+      this.effBewegung = bewegung;
+      this.zuruecksetzen(true);
+    }
+
+    /** Grundrauschen = unteres Viertel der letzten Messwerte. */
+    lernen(diff) {
+      if (diff <= 0) return;        // 0 = kein Vergleichsbild, kein echter Messwert
+      this.verlauf.push(diff);
+      if (this.verlauf.length > 24) this.verlauf.shift();
+      const sortiert = [...this.verlauf].sort((a, b) => a - b);
+      if (this.verlauf.length < 8) return;   // erst nach ca. 2 s Messung anpassen
+      this.grund = sortiert[Math.floor(sortiert.length * 0.25)];
+      this.effRuhe = Math.max(this.ruhe, this.grund * 1.5 + 3);
+      this.effBewegung = Math.max(this.bewegung, this.grund * 2.2 + 8, this.effRuhe + 6);
+    }
+
+    /** Schwellwerte ändern (z. B. aus dem Elternbereich). */
+    setzeSchwellen({ bewegung, ruhe }) {
+      this.bewegung = bewegung;
+      this.ruhe = ruhe;
+    }
+
+    /**
+     * @param {boolean} ersteSeite true = die gerade liegende Seite soll
+     *        gelesen werden, sobald Ruhe herrscht (z. B. direkt nach dem Start).
+     */
+    zuruecksetzen(ersteSeite = false) {
+      this.zustand = ersteSeite ? 'bewegung' : 'wartet';
+      this.letzteBewegung = null;   // Zeitpunkt der letzten Bewegung
+      this.bewegungsBilder = 0;
+    }
+
+    /**
+     * Ein Messwert pro Kamerabild.
+     * @param {number} diff  Pixel-Differenz zum vorigen Bild
+     * @param {number} jetzt Zeit in ms
+     * @returns {"aufnehmen"|null}
+     */
+    schritt(diff, jetzt) {
+      this.lernen(diff);
+      if (this.zustand === 'wartet') {
+        if (diff >= this.effBewegung) {
+          this.bewegungsBilder++;
+          if (this.bewegungsBilder >= this.minBewegungsBilder) {
+            this.zustand = 'bewegung';
+            this.letzteBewegung = jetzt;
+          }
+        } else {
+          this.bewegungsBilder = 0;  // einzelner Ausreißer (Licht, Rauschen) zählt nicht
+        }
+        return null;
+      }
+
+      // Zustand "bewegung": auf Ruhe warten
+      if (this.letzteBewegung === null) this.letzteBewegung = jetzt;
+      if (diff > this.effRuhe) {
+        this.letzteBewegung = jetzt;
+        return null;
+      }
+      if (jetzt - this.letzteBewegung >= this.ruheMs) {
+        this.zuruecksetzen(false);
+        return 'aufnehmen';
+      }
+      return null;
+    }
+  }
+
+  /**
+   * Bereitet das Ergebnis der Texterkennung auf.
+   * @param {object|string} daten Tesseract-Ergebnis (data) oder reiner Text
+   * @param {number} minKonfidenz Zeilen darunter werden verworfen (0–100)
+   */
+  function textAufbereiten(daten, minKonfidenz = 50) {
+    let roh;
+    if (typeof daten === 'string') {
+      roh = daten;
+    } else if (daten && Array.isArray(daten.lines) && daten.lines.length) {
+      roh = daten.lines
+        .filter(z => (z.confidence ?? 100) >= minKonfidenz)
+        .map(z => z.text)
+        .join('\n');
+    } else {
+      roh = (daten && daten.text) || '';
+    }
+
+    let t = roh
+      .replace(/\r/g, '')
+      .replace(/[­]/g, '')                               // weiche Trennstriche
+      .replace(/([a-zäöüß])[-‐‑]\s*\n\s*([a-zäöüß])/g, '$1$2') // Silbentrennung am Zeilenende
+      .replace(/[|_~^`´<>{}\[\]\\@#$%*=+]/g, ' ')              // typischer Erkennungsmüll
+      .replace(/\s*\n\s*/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+    // Einzelne Wörter ohne Buchstaben entfernen (z. B. "„.;" oder "1l1")
+    // – ein allein stehendes Satzende (" .") wird an das vorige Wort gehängt.
+    const behalten = [];
+    for (const w of t.split(' ')) {
+      if (/[A-Za-zÄÖÜäöüß]/.test(w) || /^\d+[.,]?$/.test(w)) {
+        behalten.push(w);
+      } else if (/^[.!?]$/.test(w) && behalten.length && !/[.!?,;:]$/.test(behalten[behalten.length - 1])) {
+        behalten[behalten.length - 1] += w;
+      }
+    }
+    return behalten.join(' ').trim();
+  }
+
+  /** Ein "echtes" Wort: mind. 2 Buchstaben, überwiegend Buchstaben. */
+  function istWort(w) {
+    const nur = w.replace(/[^A-Za-zÄÖÜäöüß]/g, '');
+    return nur.length >= 2 && nur.length / w.length >= 0.7;
+  }
+
+  /** Reicht der Text zum Vorlesen? (Bildseiten liefern meist nur Müll.) */
+  function hatGenugText(text) {
+    if (!text) return false;
+    const woerter = text.split(/\s+/).filter(Boolean);
+    const echte = woerter.filter(istWort);
+    return echte.length >= 2 && echte.length / woerter.length >= 0.6;
+  }
+
+  /** Vereinheitlicht Text für Vergleich und Hash (klein, nur Buchstaben/Ziffern). */
+  function normalisieren(text) {
+    return (text || '')
+      .toLowerCase()
+      .replace(/[^a-zäöüß0-9]+/g, ' ')
+      .trim();
+  }
+
+  /** FNV-1a-Hash (32 Bit) als Hex-Text – schnell, ohne Abhängigkeiten. */
+  function hashText(text) {
+    const s = normalisieren(text);
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h.toString(16).padStart(8, '0');
+  }
+
+  /**
+   * Ähnlichkeit zweier Texte (0–1), Jaccard über die Wortmengen.
+   * Die Texterkennung liefert bei derselben Seite selten exakt den gleichen
+   * Text – daher vergleichen wir unscharf.
+   */
+  function aehnlichkeit(a, b) {
+    const A = new Set(normalisieren(a).split(' ').filter(w => w.length > 1));
+    const B = new Set(normalisieren(b).split(' ').filter(w => w.length > 1));
+    if (A.size === 0 || B.size === 0) return 0;
+    let gemeinsam = 0;
+    for (const w of A) if (B.has(w)) gemeinsam++;
+    return gemeinsam / (A.size + B.size - gemeinsam);
+  }
+
+  /**
+   * Teilt Text in Sätze bzw. Stücke bis maxLaenge Zeichen.
+   * Kurze Stücke vermeiden Abbrüche der Sprachausgabe auf manchen Handys.
+   */
+  function inStueckeTeilen(text, maxLaenge = 180) {
+    const saetze = (text || '').match(/[^.!?…]+[.!?…]+["“”»«']?|[^.!?…]+$/g) || [];
+    const stuecke = [];
+    for (let satz of saetze.map(s => s.trim()).filter(Boolean)) {
+      while (satz.length > maxLaenge) {
+        // an einem Komma oder Leerzeichen vor maxLaenge trennen
+        let schnitt = satz.lastIndexOf(', ', maxLaenge);
+        if (schnitt < maxLaenge * 0.4) schnitt = satz.lastIndexOf(' ', maxLaenge);
+        if (schnitt <= 0) schnitt = maxLaenge;
+        stuecke.push(satz.slice(0, schnitt + 1).trim());
+        satz = satz.slice(schnitt + 1).trim();
+      }
+      if (satz) stuecke.push(satz);
+    }
+    return stuecke;
+  }
+
+  /**
+   * Bildschärfe: Varianz des Laplace-Filters auf einem Graustufenbild.
+   * Scharfe Schrift hat viele harte Kanten → hoher Wert; verwackelt → niedrig.
+   */
+  function schaerfe(grau, breite, hoehe) {
+    let summe = 0, quadrate = 0, n = 0;
+    for (let y = 1; y < hoehe - 1; y++) {
+      const z = y * breite;
+      for (let x = 1; x < breite - 1; x++) {
+        const i = z + x;
+        const l = 4 * grau[i] - grau[i - 1] - grau[i + 1] - grau[i - breite] - grau[i + breite];
+        summe += l; quadrate += l * l; n++;
+      }
+    }
+    if (!n) return 0;
+    const mittel = summe / n;
+    return quadrate / n - mittel * mittel;
+  }
+
+  /**
+   * Was liegt jetzt im Buch, verglichen mit der Seite, die gerade gelesen wird?
+   * @returns {"leer"|"gleicheSeite"|"zurueckGeblaettert"|"zuFrueh"|"neueSeite"}
+   *   leer               – kein lesbarer Text (Bildseite, Hand im Bild)
+   *   gleicheSeite       – noch dieselbe Seite (z. B. Hand bewegt, nicht umgeblättert)
+   *   zurueckGeblaettert – Kind hat nach "Halt" wieder zur unfertigen Seite geblättert
+   *   zuFrueh            – andere Seite, obwohl die aktuelle noch nicht fertig ist
+   *   neueSeite          – andere Seite und die vorige ist fertig (oder Kind blättert nicht zurück)
+   */
+  function seitenEntscheidung({ text, seite, fertig, zurueck = false, zurueckSeitMs = 0, geduldMs = 20000 }) {
+    if (!hatGenugText(text)) return 'leer';
+    if (!seite) return 'neueSeite';
+    if (aehnlichkeit(text, seite.text) >= 0.5) return zurueck ? 'zurueckGeblaettert' : 'gleicheSeite';
+    if (fertig) return 'neueSeite';
+    if (zurueck && zurueckSeitMs >= geduldMs) return 'neueSeite';  // Kind will offenbar weiter
+    return 'zuFrueh';
+  }
+
+  /** Schlüssel für den Seitenzähler, z. B. "2026-11". */
+  function monatsSchluessel(datum = new Date()) {
+    return `${datum.getFullYear()}-${String(datum.getMonth() + 1).padStart(2, '0')}`;
+  }
+
+  /** Abo-Grenzen (für später). */
+  const ABO_GRENZEN = { basis: 300, plus: 1000 };
+
+  return {
+    zuGrau, bildDifferenz, schwellenAusEmpfindlichkeit, UmblaetterErkenner,
+    textAufbereiten, hatGenugText, normalisieren, hashText, aehnlichkeit,
+    inStueckeTeilen, monatsSchluessel, ABO_GRENZEN, schaerfe, seitenEntscheidung,
+  };
+})();
+
+// In Node (Tests) nur die Logik bereitstellen und hier aufhören.
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = Logik;
+}
+
+
+/* =====================================================================
+   Ab hier nur im Browser
+   ===================================================================== */
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+
+  /* -------------------------------------------------------------------
+     Einstellungen (localStorage, mit Absicherung für private Fenster)
+     ------------------------------------------------------------------- */
+  const Einstellungen = {
+    standard: { tempo: 0.9, stimme: 'piper:0', empfindlichkeit: 5, vorschau: true, diagnose: true },
+    laden() {
+      try {
+        return { ...this.standard, ...JSON.parse(localStorage.getItem('vorlese-einstellungen') || '{}') };
+      } catch (e) {
+        return { ...this.standard };
+      }
+    },
+    speichern(werte) {
+      try { localStorage.setItem('vorlese-einstellungen', JSON.stringify(werte)); } catch (e) { /* egal */ }
+    },
+  };
+
+
+  /* -------------------------------------------------------------------
+     2. SPEICHER – IndexedDB
+        Store "seiten":  { schluessel, text, audio (Blob|null), erstellt }
+        Store "zaehler": { monat, anzahl }
+     ------------------------------------------------------------------- */
+  const Speicher = (() => {
+    let dbVersprechen = null;
+
+    function db() {
+      if (dbVersprechen) return dbVersprechen;
+      dbVersprechen = new Promise((ok, fehler) => {
+        const anfrage = indexedDB.open('vorlese-app', 1);
+        anfrage.onupgradeneeded = () => {
+          const d = anfrage.result;
+          if (!d.objectStoreNames.contains('seiten')) d.createObjectStore('seiten', { keyPath: 'schluessel' });
+          if (!d.objectStoreNames.contains('zaehler')) d.createObjectStore('zaehler', { keyPath: 'monat' });
+        };
+        anfrage.onsuccess = () => ok(anfrage.result);
+        anfrage.onerror = () => fehler(anfrage.error);
+      });
+      return dbVersprechen;
+    }
+
+    async function vorgang(store, modus, arbeit) {
+      const d = await db();
+      return new Promise((ok, fehler) => {
+        const tx = d.transaction(store, modus);
+        const ergebnis = arbeit(tx.objectStore(store));
+        tx.oncomplete = () => ok(ergebnis && 'result' in ergebnis ? ergebnis.result : undefined);
+        tx.onerror = () => fehler(tx.error);
+      });
+    }
+
+    return {
+      holen: (schluessel) => vorgang('seiten', 'readonly', s => s.get(schluessel)),
+      alle: () => vorgang('seiten', 'readonly', s => s.getAll()),
+      anzahl: () => vorgang('seiten', 'readonly', s => s.count()),
+      ablegen: (eintrag) => vorgang('seiten', 'readwrite', s => s.put(eintrag)),
+      leeren: () => vorgang('seiten', 'readwrite', s => s.clear()),
+
+      /** Gemerkte Seiten nach `tage` Tagen automatisch löschen. */
+      async aufraeumen(tage = 30) {
+        const grenze = Date.now() - tage * 86400000;
+        const alt = (await this.alle()).filter(e => (e.erstellt || 0) < grenze);
+        if (alt.length) await vorgang('seiten', 'readwrite', s => alt.forEach(e => s.delete(e.schluessel)));
+        return alt.length;
+      },
+
+      /** Sucht eine bereits gelesene Seite: erst exakt per Hash, dann unscharf. */
+      async aehnlicheSeite(text, mindestens = 0.8) {
+        const exakt = await this.holen(Logik.hashText(text));
+        if (exakt) return exakt;
+        const alle = await this.alle();
+        let bester = null, besterWert = 0;
+        for (const e of alle) {
+          const w = Logik.aehnlichkeit(text, e.text);
+          if (w > besterWert) { besterWert = w; bester = e; }
+        }
+        return besterWert >= mindestens ? bester : null;
+      },
+
+      async seitenImMonat(monat = Logik.monatsSchluessel()) {
+        const e = await vorgang('zaehler', 'readonly', s => s.get(monat));
+        return e ? e.anzahl : 0;
+      },
+      async seiteZaehlen(monat = Logik.monatsSchluessel()) {
+        const alt = await this.seitenImMonat(monat);
+        await vorgang('zaehler', 'readwrite', s => s.put({ monat, anzahl: alt + 1 }));
+        return alt + 1;
+      },
+    };
+  })();
+
+
+  /* -------------------------------------------------------------------
+     3. STIMME – austauschbar
+     Jede Stimme bietet:
+       erzeugeAudio(text) → Promise<Blob|null>
+            Cloud-Stimmen (ElevenLabs, OpenAI TTS) liefern hier eine
+            Audiodatei, die im Cache landet. Die Web-Speech-Stimme kann
+            kein Audio liefern und gibt null zurück.
+       sprich(text)       → Promise, erfüllt sich nach dem Vorlesen
+       stopp()
+     Der Vorleser entscheidet: Audio vorhanden → abspielen, sonst sprechen.
+     ------------------------------------------------------------------- */
+  class WebSpeechStimme {
+    // iPhone/Mac-Effektstimmen (klingen comicartig/roboterhaft) – nie automatisch wählen
+    static SPASS = /^(eddy|flo|grandma|grandpa|reed|rocko|sandy|shelley|bad news|bahh|bells|boing|bubbles|cellos|jester|organ|superstar|trinoids|whisper|wobble|zarvox|albert|fred|junior|kathy|ralph)\b/i;
+
+    constructor() {
+      this.tempo = 0.9;
+      this.stimmeName = '';
+      this.aktiv = false;
+      this.laufNummer = 0;
+    }
+
+    /** Alle deutschen Stimmen des Geräts. */
+    stimmen() {
+      if (!('speechSynthesis' in window)) return [];
+      return speechSynthesis.getVoices().filter(v => /^de(-|_|$)/i.test(v.lang));
+    }
+
+    waehleStimme() {
+      const liste = this.stimmen();
+      const gewaehlt = liste.find(v => v.name === this.stimmeName);
+      if (gewaehlt) return gewaehlt;
+      // Automatisch: hochwertige Stimmen zuerst, iPhone-Spaßstimmen nie
+      const bewertet = liste
+        .filter(v => !WebSpeechStimme.SPASS.test(v.name))
+        .map(v => ({ v, p: WebSpeechStimme.punkte(v) }))
+        .sort((a, b) => b.p - a.p);
+      return (bewertet[0] && bewertet[0].v) || liste[0] || null;
+    }
+
+    /** Je höher, desto lieber (Premium/Erweitert > bekannte gute Stimmen > Rest). */
+    static punkte(v) {
+      let p = 0;
+      if (/premium|erweitert|enhanced|neural|natural/i.test(v.name + ' ' + v.voiceURI)) p += 10;
+      if (/anna|petra|helena|yannick|markus|martin|viktor|google deutsch/i.test(v.name)) p += 5;
+      if (/de-DE/i.test(v.lang)) p += 1;
+      return p;
+    }
+
+    async erzeugeAudio() { return null; }
+
+    /** Ein Stück sprechen; mit Zeitlimit, falls "onend" ausbleibt (alte Android-Geräte). */
+    sprichStueck(stueck, nummer) {
+      return new Promise((ok) => {
+        if (nummer !== this.laufNummer) return ok();
+        const u = new SpeechSynthesisUtterance(stueck);
+        u.lang = 'de-DE';
+        const stimme = this.waehleStimme();
+        if (stimme) u.voice = stimme;
+        u.rate = this.tempo;
+        u.pitch = 1.0;
+        let fertig = false;
+        const ende = () => { if (!fertig) { fertig = true; clearTimeout(notbremse); ok(); } };
+        const notbremse = setTimeout(ende, 4000 + (stueck.length * 110) / this.tempo);
+        u.onend = ende;
+        u.onerror = ende;
+        speechSynthesis.speak(u);
+      });
+    }
+
+    async sprich(text, ab = 0, melden = () => {}) {
+      if (!('speechSynthesis' in window)) return true;
+      const lief = speechSynthesis.speaking || speechSynthesis.pending;
+      this.stopp();
+      if (lief) await new Promise(r => setTimeout(r, 150)); // iPhone verschluckt sonst den Anfang
+      const nummer = ++this.laufNummer;
+      this.aktiv = true;
+      const stuecke = Logik.inStueckeTeilen(text, 220);
+      for (let i = Math.min(ab, stuecke.length - 1); i < stuecke.length; i++) {
+        if (nummer !== this.laufNummer) return false;
+        melden(i);
+        await this.sprichStueck(stuecke[i], nummer);
+      }
+      if (nummer !== this.laufNummer) return false;
+      this.aktiv = false;
+      return true;
+    }
+
+    stopp() {
+      this.laufNummer++;
+      this.aktiv = false;
+      if ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
+    }
+  }
+
+  /* -------------------------------------------------------------------
+     Tonausgabe über Web Audio. Muss einmal durch einen Tipp freigeschaltet
+     werden (iPhone-Regel). audioSession "playback" = auch bei Lautlos-Schalter hörbar.
+     ------------------------------------------------------------------- */
+  const Ton = {
+    ctx: null,
+    freischalten() {
+      try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* egal */ }
+      if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (this.ctx.state !== 'running') this.ctx.resume();
+      // ein winziger stiller Ton, damit iOS den Kanal wirklich öffnet
+      const b = this.ctx.createBuffer(1, 1, 22050);
+      const q = this.ctx.createBufferSource();
+      q.buffer = b; q.connect(this.ctx.destination); q.start();
+    },
+  };
+
+  /** Lädt ein klassisches Skript einmalig nach. */
+  function skriptLaden(src) {
+    return new Promise((ok, fehler) => {
+      if (document.querySelector(`script[src="${src}"]`)) return ok();
+      const s = document.createElement('script');
+      s.src = src; s.onload = ok; s.onerror = () => fehler(new Error('Konnte ' + src + ' nicht laden'));
+      document.head.appendChild(s);
+    });
+  }
+
+  /** Datei laden und Fortschritt melden (für das große Stimmenmodell). */
+  async function ladenMitFortschritt(url, melden) {
+    const antwort = await fetch(url);
+    if (!antwort.ok) throw new Error(`${url}: ${antwort.status}`);
+    const gesamt = +antwort.headers.get('Content-Length') || 0;
+    if (!antwort.body || !gesamt) return await antwort.arrayBuffer();
+    const leser = antwort.body.getReader();
+    const ziel = new Uint8Array(gesamt);
+    let geladen = 0;
+    for (;;) {
+      const { done, value } = await leser.read();
+      if (done) break;
+      ziel.set(value, geladen);
+      geladen += value.length;
+      melden(geladen / gesamt);
+    }
+    return ziel.buffer;
+  }
+
+  /* -------------------------------------------------------------------
+     PIPER-STIMME – läuft komplett auf dem Handy, Modell liegt in der App.
+     Ablauf je Satz: Text → Lautschrift (espeak, piper_phonemize) →
+     neuronales Sprachmodell (onnxruntime-web) → Tonsamples → Web Audio.
+     Kein Text und kein Bild verlässt das Gerät.
+     ------------------------------------------------------------------- */
+  class PiperStimme {
+    constructor() {
+      this.modell = 'stimmen/de_DE-thorsten_emotional-medium.onnx';
+      this.sprecher = 0;        // 0 = fröhlich, 4 = neutral, 5 = müde (Gute-Nacht)
+      this.tempo = 0.9;         // < 1 = langsamer
+      this.status = 'nicht geladen';
+      this.laufNummer = 0;
+      this.kette = Promise.resolve();   // Sprachmodell immer nur eine Aufgabe gleichzeitig
+      this.quelle = null;
+      this.merker = { schluessel: '', stuecke: [] };  // letzter Text, für "Nochmal" ohne Neuberechnung
+    }
+
+    laden() {
+      if (this.bereit) return this.bereit;
+      this.bereit = (async () => {
+        this.status = 'Stimme lädt …';
+        await skriptLaden('vendor/ort/ort.wasm.min.js');
+        ort.env.wasm.wasmPaths = new URL('vendor/ort/', location.href).href;
+        ort.env.wasm.numThreads = 1;   // ohne SharedArrayBuffer, läuft auf allen Handys
+        this.konfig = await (await fetch(this.modell + '.json')).json();
+        const puffer = await ladenMitFortschritt(this.modell, (a) => { this.status = `Stimme lädt ${Math.round(a * 100)} %`; });
+        this.status = 'Stimme startet …';
+        this.sitzung = await ort.InferenceSession.create(puffer, { executionProviders: ['wasm'] });
+        this.phonemizer = (await import('./vendor/piper/piper_phonemize.mjs')).createPiperPhonemize;
+        this.status = 'bereit';
+      })().catch((e) => { this.status = 'Fehler: ' + (e && e.message || e); this.bereit = null; throw e; });
+      return this.bereit;
+    }
+
+    /** Text → Liste von Lautfolgen (eine pro Satz). */
+    async lautschrift(text) {
+      const ergebnis = [];
+      const basis = new URL('vendor/piper/', location.href).href;
+      const modul = await this.phonemizer({
+        print: (zeile) => { try { ergebnis.push(JSON.parse(zeile).phoneme_ids); } catch (e) { /* keine Lautzeile */ } },
+        printErr: () => {},
+        locateFile: (f) => f.endsWith('.wasm') ? basis + 'piper_phonemize.wasm'
+          : f.endsWith('.data') ? basis + 'piper_phonemize.data' : f,
+      });
+      try {
+        modul.callMain(['-l', this.konfig.espeak.voice, '--input', JSON.stringify([{ text }]), '--espeak_data', '/espeak-ng-data']);
+      } catch (e) { /* Programmende wird als "Fehler" gemeldet – ignorieren */ }
+      return ergebnis.filter(ids => ids && ids.length);
+    }
+
+    /** Lautfolge → Tonsamples (Float32, Abtastrate laut Modell). */
+    async rechnen(ids) {
+      const inf = this.konfig.inference;
+      const feeds = {
+        input: new ort.Tensor('int64', BigInt64Array.from(ids.map(BigInt)), [1, ids.length]),
+        input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(ids.length)]), [1]),
+        scales: new ort.Tensor('float32', Float32Array.from([inf.noise_scale, inf.length_scale / this.tempo, inf.noise_w]), [3]),
+      };
+      if (this.konfig.num_speakers > 1) feeds.sid = new ort.Tensor('int64', BigInt64Array.from([BigInt(this.sprecher)]), [1]);
+      const { output } = await this.sitzung.run(feeds);
+      return output.data;
+    }
+
+    /** Ein Textstück komplett erzeugen (Sätze mit kurzer Pause verbunden). */
+    erzeuge(text) {
+      const aufgabe = this.kette.then(async () => {
+        const saetze = await this.lautschrift(text);
+        const teile = [];
+        for (const ids of saetze) teile.push(await this.rechnen(ids));
+        const pause = Math.round(this.konfig.audio.sample_rate * 0.45);
+        const laenge = teile.reduce((n, t) => n + t.length + pause, 0);
+        const alles = new Float32Array(laenge);
+        let pos = 0;
+        for (const t of teile) { alles.set(t, pos); pos += t.length + pause; }
+        return alles;
+      });
+      this.kette = aufgabe.catch(() => {});
+      return aufgabe;
+    }
+
+    abspielen(samples, nummer) {
+      return new Promise((ok) => {
+        if (nummer !== this.laufNummer || !samples.length || !Ton.ctx) return ok();
+        const puffer = Ton.ctx.createBuffer(1, samples.length, this.konfig.audio.sample_rate);
+        puffer.copyToChannel(samples, 0);
+        const q = Ton.ctx.createBufferSource();
+        q.buffer = puffer;
+        q.connect(Ton.ctx.destination);
+        q.onended = () => { if (this.quelle === q) this.quelle = null; ok(); };
+        this.quelle = q;
+        q.start();
+      });
+    }
+
+    async erzeugeAudio() { return null; }   // Audio wird nicht gespeichert, nur der Text (spart Speicher)
+
+    /**
+     * @param {number} ab        ab welchem Stück (Satz) gelesen wird
+     * @param {function} melden  meldet das gerade gelesene Stück (für Weiterlesen nach "Halt")
+     * @returns {boolean} true = bis zum Ende gelesen, false = unterbrochen
+     */
+    async sprich(text, ab = 0, melden = () => {}) {
+      this.stopp();
+      const nummer = ++this.laufNummer;
+      await this.laden();
+      if (nummer !== this.laufNummer) return false;
+      const schluessel = `${this.sprecher}|${this.tempo}|${text}`;
+      const stuecke = Logik.inStueckeTeilen(text, 220);
+      const gemerkt = this.merker.schluessel === schluessel ? this.merker.stuecke : [];
+      const neu = [];
+      // Stück 1 erzeugen, abspielen und währenddessen Stück 2 erzeugen usw.
+      const start = Math.min(ab, stuecke.length - 1);
+      let naechstes = gemerkt[start] ? Promise.resolve(gemerkt[start]) : this.erzeuge(stuecke[start]);
+      for (let i = start; i < stuecke.length; i++) {
+        const samples = await naechstes;
+        if (nummer !== this.laufNummer) return false;
+        neu[i] = samples;
+        melden(i);
+        naechstes = i + 1 < stuecke.length
+          ? (gemerkt[i + 1] ? Promise.resolve(gemerkt[i + 1]) : this.erzeuge(stuecke[i + 1]))
+          : null;
+        await this.abspielen(samples, nummer);
+        if (nummer !== this.laufNummer) { this.merker = { schluessel, stuecke: neu }; return false; }
+      }
+      this.merker = { schluessel, stuecke: neu };
+      return true;
+    }
+
+    stopp() {
+      this.laufNummer++;
+      if (this.quelle) { try { this.quelle.stop(); } catch (e) { /* schon beendet */ } this.quelle = null; }
+    }
+  }
+
+  /* Vorlage für später (nicht aktiv):
+  class CloudStimme {
+    async erzeugeAudio(text) {
+      // Achtung: API-Schlüssel nie im Browser! Über einen eigenen kleinen Server
+      // (z. B. Cloudflare Worker) anfragen, der ElevenLabs/OpenAI aufruft.
+      const antwort = await fetch('https://<dein-server>/tts', { method: 'POST', body: JSON.stringify({ text }) });
+      return await antwort.blob();
+    }
+    async sprich() {}   // nicht nötig: der Vorleser spielt das Audio ab
+    stopp() {}
+  }
+  */
+
+  /** Spielt Cache-Audio ab oder lässt die Stimme sprechen. */
+  const Vorleser = {
+    piper: new PiperStimme(),
+    handy: new WebSpeechStimme(),
+    stimme: null,          // aktuell verwendete Stimme
+    audio: null,
+
+    /** Auswahl: "piper:<sprecher>" (Standard) oder "handy". */
+    waehle(wert, tempo) {
+      if (this.stimme) this.stimme.stopp();
+      if (wert === 'handy') {
+        this.stimme = this.handy;
+      } else {
+        this.stimme = this.piper;
+        const m = /^piper:(\d+)$/.exec(wert || '');
+        this.piper.sprecher = m ? Number(m[1]) : 0;
+      }
+      this.piper.tempo = this.handy.tempo = tempo;
+    },
+
+    async vorlesen({ text, audio }, ab = 0, melden = () => {}) {
+      this.stopp();
+      if (audio instanceof Blob) {
+        const url = URL.createObjectURL(audio);
+        this.audio = new Audio(url);
+        this.audio.playbackRate = this.stimme.tempo / 0.9;
+        await new Promise((ok) => {
+          this.audio.onended = ok;
+          this.audio.onerror = ok;
+          this.audio.onpause = ok;
+          this.audio.play().catch(ok);
+        });
+        URL.revokeObjectURL(url);
+        this.audio = null;
+        return true;
+      }
+      return await this.stimme.sprich(text, ab, melden);
+    },
+
+    stopp() {
+      this.stimme.stopp();
+      if (this.audio) { this.audio.pause(); this.audio = null; }
+    },
+  };
+
+
+  /* -------------------------------------------------------------------
+     4. KAMERA
+     ------------------------------------------------------------------- */
+  const Kamera = {
+    video: document.getElementById('kamera'),
+    strom: null,
+    klein: Object.assign(document.createElement('canvas'), { width: 80, height: 60 }),
+    vorher: null,
+    ersatz: null,
+
+    async starten() {
+      this.strom = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
+      });
+      this.video.srcObject = this.strom;
+      await this.video.play().catch(() => {});
+      // warten, bis Bildmaße bekannt sind
+      if (!this.video.videoWidth) {
+        await new Promise(ok => this.video.addEventListener('loadedmetadata', ok, { once: true }));
+      }
+    },
+
+    /** Kleines Graustufenbild holen und Differenz zum vorigen Bild liefern. */
+    differenz() {
+      if (!this.video.videoWidth) return 0;
+      const ctx = this.klein.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(this.video, 0, 0, this.klein.width, this.klein.height);
+      const pixel = ctx.getImageData(0, 0, this.klein.width, this.klein.height).data;
+      // zwei Puffer abwechselnd nutzen, damit nicht jedes Bild neuen Speicher braucht
+      const neu = Logik.zuGrau(pixel, this.ersatz);
+      const d = this.vorher ? Logik.bildDifferenz(neu, this.vorher) : 0;
+      this.ersatz = this.vorher;
+      this.vorher = neu;
+      return d;
+    },
+
+    /** Schärfe des aktuellen Kamerabildes (auf 480 px Breite gemessen). */
+    schaerfeJetzt() {
+      const v = this.video;
+      if (!v.videoWidth) return 0;
+      if (!this.mittel) this.mittel = document.createElement('canvas');
+      const b = 480, h = Math.round(v.videoHeight * b / v.videoWidth);
+      this.mittel.width = b; this.mittel.height = h;
+      const ctx = this.mittel.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(v, 0, 0, b, h);
+      return Logik.schaerfe(Logik.zuGrau(ctx.getImageData(0, 0, b, h).data), b, h);
+    },
+
+    /** Vergleichsbild verwerfen (z. B. nach dem Vorlesen). */
+    vergessen() { this.ersatz = this.vorher; this.vorher = null; },
+
+    /**
+     * Ein Standbild für die Texterkennung: Graustufen + mehr Kontrast,
+     * höchstens 1600 px breit (alte Handys sind sonst zu langsam).
+     */
+    standbild() {
+      const v = this.video;
+      const massstab = Math.min(1, 2200 / Math.max(v.videoWidth, v.videoHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(v.videoWidth * massstab);
+      c.height = Math.round(v.videoHeight * massstab);
+      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+      return c;
+    },
+  };
+
+
+  /* -------------------------------------------------------------------
+     5. TEXTERKENNUNG – Tesseract.js, lokal im Browser
+     ------------------------------------------------------------------- */
+  const Texterkennung = {
+    worker: null,
+    bereit: null,
+    status: 'noch nicht gestartet',
+
+    vorbereiten() {
+      if (this.bereit) return this.bereit;
+      if (typeof Tesseract === 'undefined') {
+        this.bereit = Promise.reject(new Error('Tesseract.js nicht geladen'));
+        return this.bereit;
+      }
+      this.bereit = Tesseract.createWorker('deu', 1, {
+        logger: (m) => { Texterkennung.status = `${m.status} ${Math.round((m.progress || 0) * 100)} %`; },
+      }).then(async (w) => {
+        // Buchseiten: Textblöcke automatisch erkennen
+        await w.setParameters({ tessedit_pageseg_mode: '3', preserve_interword_spaces: '1' });
+        this.worker = w;
+        this.status = 'bereit';
+        return w;
+      }).catch((e) => { this.status = 'Fehler: ' + (e && e.message || e); throw e; });
+      return this.bereit;
+    },
+
+    async lesen(canvas) {
+      const w = await this.vorbereiten();
+      await w.setParameters({ tessedit_pageseg_mode: '3' });       // Seite mit Textblöcken
+      let { data } = await w.recognize(canvas);
+      this.info = { modus: 3, bild: `${canvas.width}×${canvas.height}`, roh: (data.text || '').trim().length, zeilen: (data.lines || []).length };
+      if (!Logik.hatGenugText(Logik.textAufbereiten(data))) {
+        await w.setParameters({ tessedit_pageseg_mode: '11' });    // verstreuter Text (Sprechblasen, Bildseiten)
+        ({ data } = await w.recognize(canvas));
+        this.info = { ...this.info, modus: 11, roh2: (data.text || '').trim().length, zeilen2: (data.lines || []).length };
+      }
+      return data;
+    },
+  };
+
+
+  /* -------------------------------------------------------------------
+     6. APP – Ablauf und Oberfläche
+     ------------------------------------------------------------------- */
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    buehne: $('buehne'), maskottchen: $('maskottchen'), blase: $('blase'),
+    start: $('startKnopf'), steuerung: $('steuerung'), pause: $('pauseKnopf'), nochmal: $('nochmalKnopf'),
+    ecke: $('elternEcke'), tor: $('elternTor'), aufgabe: $('aufgabe'), antwort: $('antwort'),
+    torOk: $('torOk'), torAbbrechen: $('torAbbrechen'), eltern: $('eltern'),
+    tempo: $('tempo'), tempoWert: $('tempoWert'), stimmeWahl: $('stimmeWahl'), stimmeTesten: $('stimmeTesten'),
+    empf: $('empfindlichkeit'), empfWert: $('empfWert'), diffWert: $('diffWert'), schwelleWert: $('schwelleWert'),
+    vorschau: $('vorschau'), seitenZahl: $('seitenZahl'), monatName: $('monatName'), cacheZahl: $('cacheZahl'),
+    cacheLeeren: $('cacheLeeren'), diagnoseWahl: $('diagnoseWahl'), testbild: $('testbild'), letzterText: $('letzterText'), elternZu: $('elternZu'),
+  };
+
+  const einstellungen = Einstellungen.laden();
+  const erkenner = new Logik.UmblaetterErkenner(Logik.schwellenAusEmpfindlichkeit(einstellungen.empfindlichkeit));
+  if (einstellungen.stimme !== 'handy' && !/^piper:/.test(einstellungen.stimme)) einstellungen.stimme = 'piper:0';
+  Vorleser.waehle(einstellungen.stimme, einstellungen.tempo);
+
+  const app = {
+    zustand: 'start',      // start | schaut | denkt | liest | zurueck | pause
+    pausiert: false,
+    elternOffen: false,
+    letzteSeite: null,     // { text, audio }
+    seite: null,           // Seite, die gerade gelesen wird
+    position: 0,           // aktueller Satz dieser Seite
+    fertig: true,          // Seite zu Ende gelesen?
+    pruefen: false,        // Texterkennung läuft gerade
+    zurueckSeit: 0,        // seit wann wir aufs Zurückblättern warten
+    letzteZwangspruefung: 0,
+    takt: null,
+    wachHalten: null,
+    blasenTimer: null,
+    letzterDiff: 0,
+    bestesBild: null,     // schärfstes Bild seit dem Umblättern
+    besteSchaerfe: 0,
+    fehler: '',
+    ergebnis: '',        // Kurzinfo zur letzten Seite (Diagnose)
+  };
+
+  /** Zustand setzen und Maskottchen anpassen. */
+  function setzeZustand(z) {
+    app.zustand = z;
+    const klasse = { start: 'schlaeft', schaut: 'schaut', denkt: 'denkt', liest: 'liest', zurueck: 'hinweis', pause: 'pause' }[z] || 'schaut';
+    el.maskottchen.setAttribute('class', klasse);
+  }
+
+  /** Kurzer Hinweis in der Sprechblase. */
+  function blase(text, ms = 3000) {
+    clearTimeout(app.blasenTimer);
+    el.blase.textContent = text;
+    el.blase.hidden = false;
+    app.blasenTimer = setTimeout(() => { el.blase.hidden = true; }, ms);
+  }
+
+  /** Bildschirm wach halten (Wake Lock API). */
+  async function bildschirmWachHalten() {
+    try {
+      if ('wakeLock' in navigator && document.visibilityState === 'visible') {
+        app.wachHalten = await navigator.wakeLock.request('screen');
+      }
+    } catch (e) { /* nicht unterstützt oder abgelehnt – App läuft trotzdem */ }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && app.zustand !== 'start') bildschirmWachHalten();
+  });
+
+  /* ---------- Start ---------- */
+  el.start.addEventListener('click', async () => {
+    // iPhone: Ton muss durch einen Tipp "freigeschaltet" werden
+    Ton.freischalten();
+    if (Vorleser.stimme === Vorleser.handy) Vorleser.handy.sprich('');
+    const stimmeBereit = Vorleser.stimme === Vorleser.piper ? Vorleser.piper.laden() : Promise.resolve();
+    stimmeBereit.catch(() => {});
+    el.buehne.classList.remove('start');
+    el.steuerung.hidden = false;
+    setzeZustand('denkt');
+    Texterkennung.vorbereiten().catch(() => {});
+    bildschirmWachHalten();
+
+    try {
+      await Kamera.starten();
+    } catch (e) {
+      console.error(e);
+      app.fehler = 'Kamera: ' + (e && e.message || e);
+      blase('📷 ?', 8000);
+      Vorleser.stimme.sprich('Ich kann die Kamera nicht benutzen. Frag bitte Mama oder Papa.');
+      setzeZustand('pause');
+      return;
+    }
+
+    try {
+      await Texterkennung.vorbereiten();
+    } catch (e) {
+      console.error(e);
+      app.fehler = 'Texterkennung laden: ' + (e && e.message || e);
+      blase('📶 ?', 8000);
+      Vorleser.stimme.sprich('Ich muss erst etwas aus dem Internet laden. Frag bitte Mama oder Papa.');
+      setzeZustand('pause');
+      return;
+    }
+
+    // Stimme fertig laden (beim allerersten Start einmalig ca. 75 MB), Fortschritt in der Sprechblase
+    const anzeige = setInterval(() => {
+      if (/lädt \d+/.test(Vorleser.piper.status)) blase('⏳ ' + Vorleser.piper.status.replace(/\D+/g, '') + ' %', 1500);
+    }, 1000);
+    try {
+      await stimmeBereit;
+    } catch (e) {
+      console.error(e);
+      app.fehler = 'Stimme: ' + (e && e.message || e);
+      Vorleser.waehle('handy', einstellungen.tempo);   // Notlösung, damit das Kind trotzdem etwas hört
+    } finally {
+      clearInterval(anzeige);
+      el.blase.hidden = true;
+    }
+    await Vorleser.stimme.sprich('Hallo! Ich schaue jetzt in dein Buch.');
+
+    erkenner.zuruecksetzen(true);   // die erste Seite liegt schon da → gleich lesen
+    Kamera.vergessen();
+    setzeZustand('schaut');
+    app.takt = setInterval(beobachten, 250); // ca. 4 Bilder pro Sekunde
+  });
+
+  /* ---------- Umblättern beobachten (auch während des Vorlesens) ---------- */
+  function beobachten() {
+    if (!['schaut', 'liest', 'zurueck'].includes(app.zustand) || app.pausiert) return;
+    const diff = Kamera.differenz();
+    app.letzterDiff = diff;
+    if (app.elternOffen) el.diffWert.textContent = diff.toFixed(1);
+    const ergebnis = erkenner.schritt(diff, performance.now());
+
+    // Kurzes "Video": Sobald sich die Seite beruhigt, wird jedes Bild auf
+    // Schärfe geprüft und das beste behalten – statt auf ein einzelnes zu hoffen.
+    if (erkenner.zustand === 'bewegung' && diff <= erkenner.effRuhe * 1.5 && !app.pruefen) {
+      const s = Kamera.schaerfeJetzt();
+      if (!app.bestesBild || s > app.besteSchaerfe) {
+        if (app.bestesBild) app.bestesBild.width = 0;
+        app.bestesBild = Kamera.standbild();
+        app.besteSchaerfe = s;
+      }
+    }
+
+    if (ergebnis === 'aufnehmen') {
+      const bild = app.bestesBild || Kamera.standbild();
+      app.bestesBild = null;
+      app.besteSchaerfe = 0;
+      seitePruefen(bild);
+      return;
+    }
+
+    // Kind blättert nach "Halt" nicht zurück: alle 5 s nachsehen, nach 20 s die neue Seite akzeptieren
+    if (app.zustand === 'zurueck' && !app.pruefen && Date.now() - app.zurueckSeit > 20000
+        && Date.now() - app.letzteZwangspruefung > 5000) {
+      app.letzteZwangspruefung = Date.now();
+      seitePruefen(Kamera.standbild());
+    }
+  }
+
+  /** Mehrere Bilder kurz hintereinander, das schärfste nehmen (für "Bärchen antippen"). */
+  async function schaerfstesBild(anzahl = 5, abstandMs = 120) {
+    let bestes = null, beste = -1;
+    for (let i = 0; i < anzahl; i++) {
+      const s = Kamera.schaerfeJetzt();
+      if (s > beste) {
+        if (bestes) bestes.width = 0;
+        bestes = Kamera.standbild();
+        beste = s;
+      }
+      await new Promise(r => setTimeout(r, abstandMs));
+    }
+    return bestes;
+  }
+
+  /** Kurzer Satz des Maskottchens (mit Sprechblase). */
+  async function sag(text, symbol) {
+    if (symbol) blase(symbol, 4000);
+    await Vorleser.stimme.sprich(text);
+  }
+
+  /**
+   * Ein Blick ins Buch: Texterkennung → entscheiden, was passiert.
+   * Läuft gerade das Vorlesen, wird im Hintergrund geprüft und nur
+   * eingegriffen, wenn wirklich eine andere Seite daliegt.
+   * Das Standbild wird danach sofort verworfen (Datenschutz).
+   * @param {boolean} erzwingen true = diese Seite auf jeden Fall (neu) lesen (Bärchen, Testbild)
+   */
+  async function seitePruefen(canvas, erzwingen = false) {
+    if (app.pruefen || !canvas) { if (canvas) canvas.width = 0; return; }
+    app.pruefen = true;
+    const vorher = app.zustand;
+    const imHintergrund = vorher === 'liest';
+    if (!imHintergrund) setzeZustand('denkt');
+    const t0 = performance.now();
+    let text = '';
+    try {
+      text = Logik.textAufbereiten(await Texterkennung.lesen(canvas));
+    } catch (e) {
+      console.error('Texterkennung fehlgeschlagen', e);
+      app.fehler = 'Texterkennung: ' + (e && e.message || e);
+    } finally {
+      canvas.width = canvas.height = 0;  // Bild verwerfen
+      app.pruefen = false;
+    }
+    if (app.pausiert) return;
+
+    const entscheidung = erzwingen
+      ? (Logik.hatGenugText(text) ? 'neueSeite' : 'leer')
+      : Logik.seitenEntscheidung({
+          text, seite: app.seite, fertig: app.fertig,
+          zurueck: vorher === 'zurueck', zurueckSeitMs: Date.now() - app.zurueckSeit,
+        });
+    const i = Texterkennung.info || {};
+    app.ergebnis = `${entscheidung}, ${((performance.now() - t0) / 1000).toFixed(1)} s, Bild ${i.bild}, ` +
+      `${text.split(' ').filter(Boolean).length} Wörter: ${text.slice(0, 50)}`;
+
+    // Während des Vorlesens nur bei echtem Umblättern eingreifen
+    if (imHintergrund && app.zustand === 'liest' && !['zuFrueh', 'neueSeite'].includes(entscheidung)) return;
+
+    switch (entscheidung) {
+      case 'leer':
+        if (vorher === 'zurueck') return setzeZustand('zurueck');
+        if (app.seite && !app.fertig) return seiteLesen(app.position);
+        el.maskottchen.classList.add('hinweis');
+        await sag('Blätter weiter!', 'Blätter weiter! 📖');
+        return weiterSchauen();
+
+      case 'gleicheSeite':
+        if (!app.fertig) return seiteLesen(app.position);
+        return weiterSchauen();
+
+      case 'zurueckGeblaettert':
+        await sag('Danke! Weiter geht’s.', '👍');
+        return seiteLesen(app.position);
+
+      case 'zuFrueh':
+        Vorleser.stopp();
+        if (vorher !== 'zurueck') app.zurueckSeit = Date.now();
+        setzeZustand('zurueck');
+        erkenner.zuruecksetzen(false);
+        Kamera.vergessen();
+        el.maskottchen.classList.add('hinweis');
+        await sag('Halt! Ich bin noch nicht fertig. Blätter bitte zurück.', '✋ Zurück!');
+        return;
+
+      case 'neueSeite':
+        Vorleser.stopp();
+        return neueSeiteLesen(text);
+    }
+  }
+
+  /** Neue Seite: zählen, merken (nur Text, 30 Tage), von vorn vorlesen. */
+  async function neueSeiteLesen(text) {
+    let seite = null;
+    try {
+      seite = await Speicher.aehnlicheSeite(text);
+      if (!seite) {
+        await Speicher.seiteZaehlen();
+        seite = { schluessel: Logik.hashText(text), text, audio: null, erstellt: Date.now() };
+        await Speicher.ablegen(seite);
+      }
+    } catch (e) {
+      console.error('Speicher nicht verfügbar', e);
+      seite = { text, audio: null };
+    }
+    app.seite = seite;
+    app.letzteSeite = seite;
+    app.position = 0;
+    app.fertig = false;
+    return seiteLesen(0);
+  }
+
+  /** Aktuelle Seite ab Satz `ab` vorlesen; am Ende zum Umblättern auffordern. */
+  async function seiteLesen(ab = 0) {
+    if (app.pausiert || !app.seite) return;
+    setzeZustand('liest');
+    erkenner.zuruecksetzen(false);       // ab jetzt auf Umblättern achten
+    Kamera.vergessen();
+    const fertig = await Vorleser.vorlesen(app.seite, ab, (i) => { app.position = i; });
+    if (!fertig || app.zustand !== 'liest') return;   // unterbrochen ("Halt", Pause, neue Seite)
+    app.fertig = true;
+    app.position = 0;
+    await sag('Fertig! Du kannst umblättern.', 'Umblättern! 📖');
+    if (app.zustand === 'liest') weiterSchauen();
+  }
+
+  // ältere Aufrufe (Testbild) – Seite auf jeden Fall lesen
+  const seiteVerarbeiten = (canvas) => seitePruefen(canvas, true);
+
+  function weiterSchauen() {
+    if (app.pausiert) return;
+    erkenner.zuruecksetzen(false);       // jetzt auf das nächste Umblättern warten
+    Kamera.vergessen();
+    setzeZustand('schaut');
+  }
+
+  /* ---------- Bärchen antippen = diese Seite jetzt (neu) lesen ---------- */
+  el.maskottchen.addEventListener('click', () => {
+    if (['schaut', 'zurueck'].includes(app.zustand) && !app.pausiert && !app.pruefen && Kamera.video.videoWidth) {
+      Ton.freischalten();
+      setzeZustand('denkt');
+      schaerfstesBild().then(bild => seitePruefen(bild, true));
+    }
+  });
+
+  /* ---------- Diagnose-Zeile (für den Test, im Elternbereich abschaltbar) ---------- */
+  const diagnoseEl = document.getElementById('diagnose');
+  setInterval(() => {
+    if (!einstellungen.diagnose) { diagnoseEl.hidden = true; return; }
+    diagnoseEl.hidden = false;
+    const z = erkenner.zustand === 'bewegung' ? 'wartet auf Ruhe' : 'wartet auf Umblättern';
+    diagnoseEl.textContent =
+      `${app.zustand}${app.pruefen ? ' (prüft)' : ''} | ${z} | Satz ${app.position + 1}${app.fertig ? ' fertig' : ''} | ` +
+      `Bewegung ${app.letzterDiff.toFixed(1)} ` +
+      `(Grund ${erkenner.grund.toFixed(0)}, Ruhe < ${erkenner.effRuhe.toFixed(0)}, Blättern > ${erkenner.effBewegung.toFixed(0)}) | ` +
+      `Texterkennung: ${Texterkennung.status} | Stimme: ${Vorleser.stimme === Vorleser.handy ? 'Handy' : Vorleser.piper.status}` +
+      (app.ergebnis ? ` | Letzter Blick: ${app.ergebnis}` : '') +
+      (app.fehler ? ` | FEHLER: ${app.fehler}` : '');
+  }, 500);
+
+  /* ---------- Knöpfe für das Kind ---------- */
+  el.pause.addEventListener('click', () => {
+    Ton.freischalten();
+    app.pausiert = !app.pausiert;
+    el.pause.classList.toggle('pausiert', app.pausiert);
+    if (app.pausiert) {
+      Vorleser.stopp();
+      setzeZustand('pause');
+    } else {
+      // Weiter: nachsehen, was jetzt im Buch liegt (gleiche Seite → an der Stelle weiterlesen)
+      setzeZustand('schaut');
+      schaerfstesBild().then(bild => seitePruefen(bild));
+    }
+  });
+
+  el.nochmal.addEventListener('click', () => {
+    Ton.freischalten();
+    if (!app.seite) { blase('📖 ?'); return; }
+    if (app.pausiert) {
+      app.pausiert = false;
+      el.pause.classList.remove('pausiert');
+    }
+    app.fertig = false;
+    app.position = 0;
+    seiteLesen(0);
+  });
+
+  /* ---------- Elternbereich: lange drücken + Rechenaufgabe ---------- */
+  let druckTimer = null;
+  let loesung = 0;
+  const druckStart = (e) => {
+    e.preventDefault();
+    druckTimer = setTimeout(() => {
+      const a = 3 + Math.floor(Math.random() * 7);
+      const b = 3 + Math.floor(Math.random() * 7);
+      loesung = a + b;
+      el.aufgabe.textContent = `${a} + ${b} = ?`;
+      el.antwort.value = '';
+      el.tor.hidden = false;
+      el.antwort.focus();
+    }, 2000);
+  };
+  const druckEnde = () => clearTimeout(druckTimer);
+  el.ecke.addEventListener('touchstart', druckStart, { passive: false });
+  el.ecke.addEventListener('mousedown', druckStart);
+  ['touchend', 'touchcancel', 'mouseup', 'mouseleave'].forEach(t => el.ecke.addEventListener(t, druckEnde));
+
+  el.torAbbrechen.addEventListener('click', () => { el.tor.hidden = true; });
+  const torPruefen = () => {
+    if (Number(el.antwort.value) === loesung) {
+      el.tor.hidden = true;
+      elternOeffnen();
+    } else {
+      el.antwort.value = '';
+      el.antwort.placeholder = 'nochmal';
+    }
+  };
+  el.torOk.addEventListener('click', torPruefen);
+  el.antwort.addEventListener('keydown', (e) => { if (e.key === 'Enter') torPruefen(); });
+
+  async function elternOeffnen() {
+    app.elternOffen = true;
+    el.tempo.value = einstellungen.tempo;
+    el.tempoWert.textContent = `${Number(einstellungen.tempo).toFixed(2)}×`;
+    el.empf.value = einstellungen.empfindlichkeit;
+    el.empfWert.textContent = einstellungen.empfindlichkeit;
+    el.schwelleWert.textContent = erkenner.bewegung.toFixed(0);
+    el.vorschau.checked = einstellungen.vorschau;
+    el.diagnoseWahl.checked = einstellungen.diagnose;
+    stimmenListeFuellen();
+    el.letzterText.textContent = app.letzteSeite ? `Zuletzt erkannt: ${app.letzteSeite.text}` : '';
+    try {
+      const monat = Logik.monatsSchluessel();
+      el.seitenZahl.textContent = await Speicher.seitenImMonat(monat);
+      el.monatName.textContent = `(${monat}, Basis ${Logik.ABO_GRENZEN.basis} / Plus ${Logik.ABO_GRENZEN.plus})`;
+      el.cacheZahl.textContent = await Speicher.anzahl();
+    } catch (e) { /* IndexedDB nicht verfügbar */ }
+    el.eltern.hidden = false;
+  }
+
+  function stimmenListeFuellen() {
+    el.stimmeWahl.innerHTML = '';
+    [
+      ['piper:0', 'Thorsten fröhlich (Standard)'],
+      ['piper:4', 'Thorsten ruhig'],
+      ['piper:5', 'Thorsten müde – Gute-Nacht-Stimme'],
+      ['handy', 'Handy-Stimme (Notlösung)'],
+    ].forEach(([wert, name]) => el.stimmeWahl.add(new Option(name, wert)));
+    el.stimmeWahl.value = einstellungen.stimme;
+  }
+
+  const speichern = () => Einstellungen.speichern(einstellungen);
+
+  el.tempo.addEventListener('input', () => {
+    einstellungen.tempo = Number(el.tempo.value);
+    Vorleser.piper.tempo = Vorleser.handy.tempo = einstellungen.tempo;
+    el.tempoWert.textContent = `${einstellungen.tempo.toFixed(2)}×`;
+    speichern();
+  });
+  el.stimmeWahl.addEventListener('change', () => {
+    einstellungen.stimme = el.stimmeWahl.value;
+    Vorleser.waehle(einstellungen.stimme, einstellungen.tempo);
+    speichern();
+  });
+  el.stimmeTesten.addEventListener('click', () => {
+    Ton.freischalten();
+    Vorleser.stimme.sprich('Es war einmal ein kleiner Fuchs, der wollte die Welt entdecken.');
+  });
+  el.empf.addEventListener('input', () => {
+    einstellungen.empfindlichkeit = Number(el.empf.value);
+    erkenner.setzeSchwellen(Logik.schwellenAusEmpfindlichkeit(einstellungen.empfindlichkeit));
+    el.empfWert.textContent = einstellungen.empfindlichkeit;
+    el.schwelleWert.textContent = erkenner.bewegung.toFixed(0);
+    speichern();
+  });
+  const vorschauAnwenden = () => Kamera.video.classList.toggle('versteckt', !einstellungen.vorschau);
+  el.vorschau.addEventListener('change', () => {
+    einstellungen.vorschau = el.vorschau.checked;
+    vorschauAnwenden();
+    speichern();
+  });
+  vorschauAnwenden();
+  el.diagnoseWahl.addEventListener('change', () => { einstellungen.diagnose = el.diagnoseWahl.checked; speichern(); });
+
+  // "Cache leeren" mit zweitem Tipp zur Bestätigung (keine Browser-Dialoge)
+  let leerenBestaetigen = false;
+  el.cacheLeeren.addEventListener('click', async () => {
+    if (!leerenBestaetigen) {
+      leerenBestaetigen = true;
+      el.cacheLeeren.textContent = 'Wirklich leeren?';
+      setTimeout(() => { leerenBestaetigen = false; el.cacheLeeren.textContent = 'Cache leeren'; }, 4000);
+      return;
+    }
+    leerenBestaetigen = false;
+    try { await Speicher.leeren(); } catch (e) { /* egal */ }
+    app.letzteSeite = null;
+    el.cacheZahl.textContent = '0';
+    el.cacheLeeren.textContent = 'Geleert ✓';
+  });
+
+  // Testbild: OCR + Vorlesen ohne Kamera (z. B. am Mac)
+  el.testbild.addEventListener('change', async () => {
+    const datei = el.testbild.files[0];
+    if (!datei) return;
+    const bild = await createImageBitmap(datei);
+    const c = document.createElement('canvas');
+    const massstab = Math.min(1, 1600 / bild.width);
+    c.width = Math.round(bild.width * massstab);
+    c.height = Math.round(bild.height * massstab);
+    c.getContext('2d').drawImage(bild, 0, 0, c.width, c.height);
+    bild.close?.();
+    el.testbild.value = '';
+    el.letzterText.textContent = 'Lese Testbild …';
+    el.buehne.classList.remove('start');
+    el.steuerung.hidden = false;
+    elternSchliessen();
+    app.pausiert = false;
+    app.letzteSeite = null;   // Testbild immer vorlesen
+    await seiteVerarbeiten(c);
+  });
+
+  function elternSchliessen() {
+    app.elternOffen = false;
+    el.eltern.hidden = true;
+  }
+  el.elternZu.addEventListener('click', elternSchliessen);
+
+  Speicher.aufraeumen(30).catch(() => {});
+
+  /* ---------- Service Worker (Offline-Fähigkeit) ---------- */
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('service-worker.js').catch((e) => console.warn('Service Worker:', e));
+    });
+  }
+
+  // Für Fehlersuche in der Konsole
+  window.VorleseApp = { app, erkenner, Speicher, Vorleser, Texterkennung, Logik, seitePruefen, Ton };
+}

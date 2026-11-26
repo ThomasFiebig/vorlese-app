@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <title>Vorlese-Freund</title>
+  <meta name="theme-color" content="#ffcf5c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Unsichtbare Ecke oben links: lange drücken öffnet den Elternbereich -->
+  <div id="elternEcke" aria-hidden="true"></div>
+
+  <main id="buehne" class="start">
+
+    <!-- Maskottchen: zeigt den Zustand (schaut / denkt / liest / Pause / Hinweis) -->
+    <div id="maskottchenBox">
+      <svg id="maskottchen" class="schlaeft" viewBox="0 0 200 200" role="img" aria-label="Vorlese-Freund">
+        <!-- Ohren -->
+        <circle cx="48" cy="52" r="24" fill="#ff9f43"/>
+        <circle cx="152" cy="52" r="24" fill="#ff9f43"/>
+        <circle cx="48" cy="52" r="12" fill="#ffd8a8"/>
+        <circle cx="152" cy="52" r="12" fill="#ffd8a8"/>
+        <!-- Kopf -->
+        <circle cx="100" cy="108" r="78" fill="#ffb347"/>
+        <ellipse cx="100" cy="130" rx="50" ry="40" fill="#ffe3bf"/>
+        <!-- Wangen -->
+        <circle cx="52" cy="128" r="11" fill="#ff8a80" opacity=".6"/>
+        <circle cx="148" cy="128" r="11" fill="#ff8a80" opacity=".6"/>
+        <!-- Augen offen -->
+        <g class="augen-offen">
+          <circle cx="72" cy="96" r="16" fill="#fff"/>
+          <circle cx="128" cy="96" r="16" fill="#fff"/>
+          <circle class="pupille" cx="72" cy="100" r="8" fill="#2d2a32"/>
+          <circle class="pupille" cx="128" cy="100" r="8" fill="#2d2a32"/>
+        </g>
+        <!-- Augen zu -->
+        <g class="augen-zu" fill="none" stroke="#2d2a32" stroke-width="6" stroke-linecap="round">
+          <path d="M58 98 q14 10 28 0"/>
+          <path d="M114 98 q14 10 28 0"/>
+        </g>
+        <!-- Mund: Lächeln (Ruhe) -->
+        <path class="mund-laecheln" d="M84 134 q16 14 32 0" fill="none" stroke="#2d2a32" stroke-width="6" stroke-linecap="round"/>
+        <!-- Mund: offen (liest vor) -->
+        <ellipse class="mund-offen" cx="100" cy="140" rx="14" ry="10" fill="#7a2e3a"/>
+        <!-- Denk-Punkte -->
+        <g class="denkpunkte" fill="#6c5ce7">
+          <circle cx="160" cy="24" r="7"/><circle cx="178" cy="10" r="5"/><circle cx="190" cy="0" r="3"/>
+        </g>
+      </svg>
+      <!-- Sprechblase für kurze Hinweise (wenige Wörter oder Symbole) -->
+      <div id="blase" hidden></div>
+    </div>
+
+    <!-- Start-Knopf (ein einziger Tipp für das Kind) -->
+    <button id="startKnopf" class="riesenknopf" aria-label="Start">
+      <svg viewBox="0 0 100 100"><polygon points="36,24 80,50 36,76" fill="#fff"/></svg>
+    </button>
+
+    <!-- Knöpfe während des Vorlesens -->
+    <div id="steuerung" hidden>
+      <button id="pauseKnopf" class="grossknopf blau" aria-label="Pause">
+        <svg class="ico-pause" viewBox="0 0 100 100"><rect x="26" y="22" width="16" height="56" rx="5" fill="#fff"/><rect x="58" y="22" width="16" height="56" rx="5" fill="#fff"/></svg>
+        <svg class="ico-weiter" viewBox="0 0 100 100"><polygon points="34,22 80,50 34,78" fill="#fff"/></svg>
+      </button>
+      <button id="nochmalKnopf" class="grossknopf gruen" aria-label="Nochmal vorlesen">
+        <svg viewBox="0 0 100 100"><path d="M50 20 a30 30 0 1 1 -28 19" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round"/><polygon points="12,30 34,24 30,48" fill="#fff"/></svg>
+      </button>
+    </div>
+
+    <!-- Kleines Kamerabild zum Ausrichten der Halterung -->
+    <video id="kamera" playsinline muted autoplay></video>
+
+    <!-- Diagnose-Zeile für Tests -->
+    <div id="diagnose" hidden></div>
+  </main>
+
+  <!-- Elternbereich: Rechenaufgabe -->
+  <div id="elternTor" class="overlay" hidden>
+    <div class="karte">
+      <h2>Elternbereich</h2>
+      <p id="aufgabe">3 + 4 = ?</p>
+      <input id="antwort" type="number" inputmode="numeric" autocomplete="off">
+      <div class="zeile">
+        <button id="torAbbrechen" class="knopf grau">Abbrechen</button>
+        <button id="torOk" class="knopf">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Elternbereich: Einstellungen -->
+  <div id="eltern" class="overlay" hidden>
+    <div class="karte breit">
+      <h2>Einstellungen</h2>
+
+      <label>Lesegeschwindigkeit <span id="tempoWert"></span>
+        <input id="tempo" type="range" min="0.6" max="1.3" step="0.05">
+      </label>
+
+      <label>Stimme
+        <select id="stimmeWahl"></select>
+      </label>
+      <button id="stimmeTesten" class="knopf klein">Stimme testen</button>
+
+      <label>Empfindlichkeit Umblättern <span id="empfWert"></span>
+        <input id="empfindlichkeit" type="range" min="1" max="10" step="1">
+      </label>
+      <p class="hinweis">Bewegung jetzt: <b id="diffWert">–</b> · auslösen ab <b id="schwelleWert">–</b></p>
+
+      <label class="check"><input id="vorschau" type="checkbox"> Kamerabild anzeigen</label>
+      <label class="check"><input id="diagnoseWahl" type="checkbox"> Diagnose-Zeile anzeigen</label>
+
+      <p class="zaehler">Neue Seiten diesen Monat: <b id="seitenZahl">0</b> <span id="monatName"></span></p>
+      <p class="hinweis">Gespeicherte Seiten im Cache: <b id="cacheZahl">0</b></p>
+
+      <div class="zeile">
+        <button id="cacheLeeren" class="knopf rot">Cache leeren</button>
+        <label class="knopf grau dateiknopf">Testbild lesen
+          <input id="testbild" type="file" accept="image/*" hidden>
+        </label>
+      </div>
+
+      <p class="hinweis" id="letzterText"></p>
+
+      <button id="elternZu" class="knopf">Fertig</button>
+    </div>
+  </div>
+
+  <!-- Tesseract.js (Texterkennung, läuft lokal im Browser) -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

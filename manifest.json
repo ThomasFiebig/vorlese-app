@@ -1,0 +1,16 @@
+{
+  "name": "Vorlese-Freund",
+  "short_name": "Vorlesen",
+  "description": "Liest Bilderbücher vor – einfach umblättern.",
+  "lang": "de",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#bfe9ff",
+  "theme_color": "#ffcf5c",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

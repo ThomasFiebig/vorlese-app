@@ -1,0 +1,162 @@
+// Tests der reinen Logik – Aufruf: node test/logik-test.js
+'use strict';
+const assert = require('assert');
+const L = require('../app.js');
+
+let ok = 0;
+function test(name, fn) {
+  try { fn(); ok++; console.log('✓', name); }
+  catch (e) { console.error('✗', name, '\n ', e.message); process.exitCode = 1; }
+}
+
+/** Spielt eine Folge von Differenzwerten (alle 250 ms) durch und liefert die Aufnahme-Zeitpunkte. */
+function abspielen(erkenner, werte, schritt = 250) {
+  const treffer = [];
+  werte.forEach((d, i) => { if (erkenner.schritt(d, i * schritt) === 'aufnehmen') treffer.push(i); });
+  return treffer;
+}
+const wiederhole = (wert, n) => Array(n).fill(wert);
+
+test('Graustufen und Bilddifferenz', () => {
+  const grau = L.zuGrau(new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 255]));
+  assert.deepStrictEqual(Array.from(grau), [255, 0]);
+  assert.strictEqual(L.bildDifferenz(new Uint8Array([10, 20]), new Uint8Array([20, 0])), 15);
+  assert.strictEqual(L.bildDifferenz(null, new Uint8Array([1])), 0);
+});
+
+test('Schwellen aus Empfindlichkeit', () => {
+  assert.deepStrictEqual(L.schwellenAusEmpfindlichkeit(5).bewegung, 20);
+  assert.ok(L.schwellenAusEmpfindlichkeit(10).bewegung < L.schwellenAusEmpfindlichkeit(1).bewegung);
+  assert.strictEqual(L.schwellenAusEmpfindlichkeit(99).bewegung, 10); // begrenzt
+});
+
+test('Erste Seite wird nach Ruhe gelesen', () => {
+  const e = new L.UmblaetterErkenner({ bewegung: 20, ruhe: 6, ruheMs: 1300 });
+  const t = abspielen(e, wiederhole(1, 12));
+  assert.deepStrictEqual(t, [6]); // 6 × 250 ms = 1500 ms ≥ 1300 ms
+});
+
+test('Umblättern: Bewegung, dann Ruhe → genau eine Aufnahme', () => {
+  const e = new L.UmblaetterErkenner({ bewegung: 20, ruhe: 6, ruheMs: 1300 });
+  e.zuruecksetzen(false);
+  const folge = [...wiederhole(1, 8), 30, 40, 35, 25, 10, ...wiederhole(2, 12)];
+  const t = abspielen(e, folge);
+  assert.strictEqual(t.length, 1);
+  assert.strictEqual(t[0], 12 + 6 - 1 + 1); // letzte Bewegung bei Index 12 (Wert 10 > Ruhe), +6 Bilder Ruhe
+});
+
+test('Einzelner Ausreißer löst nichts aus', () => {
+  const e = new L.UmblaetterErkenner({ bewegung: 20, ruhe: 6, ruheMs: 1300 });
+  e.zuruecksetzen(false);
+  const t = abspielen(e, [...wiederhole(1, 5), 50, ...wiederhole(1, 20)]);
+  assert.deepStrictEqual(t, []);
+});
+
+test('Leichtes Wackeln während der Ruhe verlängert die Wartezeit', () => {
+  const e = new L.UmblaetterErkenner({ bewegung: 20, ruhe: 6, ruheMs: 1300 });
+  e.zuruecksetzen(false);
+  const folge = [30, 30, 2, 2, 2, 8, 2, 2, 2, 2, 2, 2, 2];
+  const t = abspielen(e, folge);
+  assert.deepStrictEqual(t, [11]); // Wackeln bei Index 5 → Aufnahme erst bei 5 + 6
+});
+
+test('Zwei Umblätter-Vorgänge → zwei Aufnahmen', () => {
+  const e = new L.UmblaetterErkenner({ bewegung: 20, ruhe: 6, ruheMs: 1000 });
+  e.zuruecksetzen(false);
+  const runde = [30, 30, ...wiederhole(1, 6)];
+  assert.strictEqual(abspielen(e, [...runde, ...runde]).length, 2);
+});
+
+test('Handy in der Hand: Wackeln löst nichts aus, echtes Umblättern schon', () => {
+  const e = new L.UmblaetterErkenner({ bewegung: 20, ruhe: 10, ruheMs: 1300 });
+  const wackeln = (n) => Array.from({ length: n }, (_, i) => 18 + (i * 7) % 9); // 18–26
+  // Start: erste Seite trotz Wackeln lesen
+  const start = abspielen(e, wackeln(24));
+  assert.strictEqual(start.length, 1, 'erste Seite nicht gelesen');
+  // danach: nur Wackeln → nichts
+  e.zuruecksetzen(false);
+  const t0 = 1000;
+  wackeln(40).forEach((d, i) => assert.strictEqual(e.schritt(d, (t0 + i) * 250), null, 'Wackeln hat ausgelöst'));
+  // Umblättern (starke Bewegung), dann wieder nur Wackeln → genau eine Aufnahme
+  let treffer = 0;
+  [80, 95, 70, 60, ...wackeln(12)].forEach((d, i) => { if (e.schritt(d, (t0 + 40 + i) * 250) === 'aufnehmen') treffer++; });
+  assert.strictEqual(treffer, 1);
+});
+
+test('Textaufbereitung: Trennung, Zeilen, Müll', () => {
+  const t = L.textAufbereiten('Der kleine Hase hop-\npelte über die\nWiese. | ~ ;; ,,\n  Dann schlief er ein .');
+  assert.strictEqual(t, 'Der kleine Hase hoppelte über die Wiese. Dann schlief er ein.');
+});
+
+test('Textaufbereitung: Zeilen mit niedriger Konfidenz werden verworfen', () => {
+  const t = L.textAufbereiten({ lines: [
+    { text: 'Es war einmal ein Bär.\n', confidence: 91 },
+    { text: 'xK7r ii;l\n', confidence: 22 },
+  ] });
+  assert.strictEqual(t, 'Es war einmal ein Bär.');
+});
+
+test('Genug Text vs. Bildseite', () => {
+  assert.ok(L.hatGenugText('Es war einmal ein Bär.'));
+  assert.ok(!L.hatGenugText(''));
+  assert.ok(!L.hatGenugText('a i 1 ll'));
+  assert.ok(!L.hatGenugText('Wi xx3k 9k2 ;l k4'));
+});
+
+test('Hash: gleich bei kleinen Schreibvarianten, verschieden bei anderem Text', () => {
+  assert.strictEqual(L.hashText('Der Bär schläft.'), L.hashText('der  bär  schläft'));
+  assert.notStrictEqual(L.hashText('Der Bär schläft.'), L.hashText('Der Fuchs lacht.'));
+  assert.match(L.hashText('x'), /^[0-9a-f]{8}$/);
+});
+
+test('Ähnlichkeit erkennt dieselbe Seite trotz Erkennungsfehlern', () => {
+  const a = 'Der kleine Hase hoppelte über die grüne Wiese und suchte Möhren für seine Familie.';
+  const b = 'Der kleine Hase hoppelte uber die grüne Wiese und suchte Möhren fur seine Familie';
+  const c = 'Am Abend kam der Mond und alle Tiere gingen schlafen.';
+  assert.ok(L.aehnlichkeit(a, b) >= 0.7, `a~b = ${L.aehnlichkeit(a, b)}`);
+  assert.ok(L.aehnlichkeit(a, c) < 0.2, `a~c = ${L.aehnlichkeit(a, c)}`);
+  assert.strictEqual(L.aehnlichkeit('', a), 0);
+});
+
+test('Text in Stücke teilen', () => {
+  const s = L.inStueckeTeilen('Hallo! Wie geht es dir? Gut.');
+  assert.deepStrictEqual(s, ['Hallo!', 'Wie geht es dir?', 'Gut.']);
+  const lang = L.inStueckeTeilen(('Wort '.repeat(100)).trim(), 60);
+  assert.ok(lang.every(x => x.length <= 61), 'Stücke zu lang');
+  assert.strictEqual(lang.join(' ').split(' ').length, 100);
+  assert.deepStrictEqual(L.inStueckeTeilen('ohne Punkt am Ende'), ['ohne Punkt am Ende']);
+});
+
+test('Schärfe: scharfes Muster > verwaschenes Muster > Fläche', () => {
+  const b = 40, h = 40;
+  const scharf = new Uint8Array(b * h), weich = new Uint8Array(b * h), flach = new Uint8Array(b * h).fill(128);
+  for (let y = 0; y < h; y++) for (let x = 0; x < b; x++) {
+    scharf[y * b + x] = ((x >> 2) + (y >> 2)) % 2 ? 255 : 0;                       // harte Kanten
+    weich[y * b + x] = 128 + 60 * Math.sin(x / 3) * Math.sin(y / 3);               // weiche Übergänge
+  }
+  assert.ok(L.schaerfe(scharf, b, h) > L.schaerfe(weich, b, h));
+  assert.ok(L.schaerfe(weich, b, h) > L.schaerfe(flach, b, h));
+  assert.strictEqual(L.schaerfe(flach, b, h), 0);
+});
+
+test('Seitenentscheidung: zu früh umgeblättert, zurück, weiter', () => {
+  const A = { text: 'Der kleine Hase hoppelte über die grüne Wiese und suchte Möhren für seine Familie.' };
+  const aWieder = 'Der kleine Hase hoppelte uber die grüne Wiese und suchte Möhren fur seine Familie';
+  const B = 'Am Abend kam der Mond und alle Tiere gingen langsam schlafen.';
+  const E = L.seitenEntscheidung;
+  assert.strictEqual(E({ text: B, seite: null, fertig: true }), 'neueSeite');                 // erste Seite
+  assert.strictEqual(E({ text: '', seite: A, fertig: false }), 'leer');                       // Bildseite / Hand
+  assert.strictEqual(E({ text: aWieder, seite: A, fertig: false }), 'gleicheSeite');          // Hand bewegt, nicht geblättert
+  assert.strictEqual(E({ text: B, seite: A, fertig: false }), 'zuFrueh');                     // zu früh umgeblättert
+  assert.strictEqual(E({ text: B, seite: A, fertig: false, zurueck: true, zurueckSeitMs: 5000 }), 'zuFrueh');
+  assert.strictEqual(E({ text: aWieder, seite: A, fertig: false, zurueck: true }), 'zurueckGeblaettert');
+  assert.strictEqual(E({ text: B, seite: A, fertig: false, zurueck: true, zurueckSeitMs: 25000 }), 'neueSeite'); // Geduld zu Ende
+  assert.strictEqual(E({ text: B, seite: A, fertig: true }), 'neueSeite');                    // ordentlich umgeblättert
+});
+
+test('Monatsschlüssel', () => {
+  assert.strictEqual(L.monatsSchluessel(new Date(2026, 0, 5)), '2026-01');
+  assert.strictEqual(L.monatsSchluessel(new Date(2026, 10, 30)), '2026-11');
+});
+
+console.log(`\n${ok} Tests bestanden${process.exitCode ? ', es gibt Fehler' : ''}.`);
