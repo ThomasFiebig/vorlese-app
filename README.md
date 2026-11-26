@@ -25,7 +25,7 @@ Settings → Pages → Branch `main` / Ordner `/ (root)`. Adresse: `https://<kon
 Auf dem Handy die Adresse öffnen → „Zum Startbildschirm hinzufügen“ → startet im Vollbild, quer.
 
 ## Elternbereich
-Ecke oben links 2 Sekunden gedrückt halten → Rechenaufgabe → Einstellungen
+Zahnrad oben rechts 2 Sekunden gedrückt halten → Rechenaufgabe → Einstellungen
 (Tempo, Stimme, Empfindlichkeit mit Live-Bewegungswert, Kamerabild, Seitenzähler, Cache, Testbild).
 
 ## Hinweise

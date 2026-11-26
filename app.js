@@ -526,18 +526,23 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   async function ladenMitFortschritt(url, melden) {
     const antwort = await fetch(url);
     if (!antwort.ok) throw new Error(`${url}: ${antwort.status}`);
+    // Content-Length nur als Schätzung für die Prozentanzeige: Server (z. B. GitHub Pages)
+    // liefern komprimiert aus, dann ist die echte Datei größer als angegeben.
     const gesamt = +antwort.headers.get('Content-Length') || 0;
-    if (!antwort.body || !gesamt) return await antwort.arrayBuffer();
+    if (!antwort.body) return await antwort.arrayBuffer();
     const leser = antwort.body.getReader();
-    const ziel = new Uint8Array(gesamt);
+    const teile = [];
     let geladen = 0;
     for (;;) {
       const { done, value } = await leser.read();
       if (done) break;
-      ziel.set(value, geladen);
+      teile.push(value);
       geladen += value.length;
-      melden(geladen / gesamt);
+      if (gesamt) melden(Math.min(0.99, geladen / gesamt));
     }
+    const ziel = new Uint8Array(geladen);
+    let pos = 0;
+    for (const t of teile) { ziel.set(t, pos); pos += t.length; }
     return ziel.buffer;
   }
 
@@ -750,8 +755,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         audio: false,
         video: {
           facingMode: { ideal: 'environment' },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
+          width: { ideal: 3840 },    // kleine Buchschrift braucht viele Pixel
+          height: { ideal: 2160 },
         },
       });
       this.video.srcObject = this.strom;
@@ -797,7 +802,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
      */
     standbild() {
       const v = this.video;
-      const massstab = Math.min(1, 2200 / Math.max(v.videoWidth, v.videoHeight));
+      const massstab = Math.min(1, 3000 / Math.max(v.videoWidth, v.videoHeight));
       const c = document.createElement('canvas');
       c.width = Math.round(v.videoWidth * massstab);
       c.height = Math.round(v.videoHeight * massstab);
@@ -833,16 +838,46 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       return this.bereit;
     },
 
+    /** Canvas um 90/180/270 Grad drehen. */
+    drehen(quelle, grad) {
+      if (!grad) return quelle;
+      const c = document.createElement('canvas');
+      const quer = grad % 180 !== 0;
+      c.width = quer ? quelle.height : quelle.width;
+      c.height = quer ? quelle.width : quelle.height;
+      const ctx = c.getContext('2d');
+      ctx.translate(c.width / 2, c.height / 2);
+      ctx.rotate(grad * Math.PI / 180);
+      ctx.drawImage(quelle, -quelle.width / 2, -quelle.height / 2);
+      return c;
+    },
+
     async lesen(canvas) {
       const w = await this.vorbereiten();
+      // Liegt das Handy quer, das Kamerabild kommt aber hochkant (iPhone-Eigenheit),
+      // steht der Text seitlich → gedreht versuchen.
+      const bildschirmQuer = window.innerWidth > window.innerHeight;
+      const bildQuer = canvas.width > canvas.height;
+      const drehungen = bildschirmQuer !== bildQuer ? [90, 270, 0] : [0];
+      let data = null, gut = false, versuche = [];
       await w.setParameters({ tessedit_pageseg_mode: '3' });       // Seite mit Textblöcken
-      let { data } = await w.recognize(canvas);
-      this.info = { modus: 3, bild: `${canvas.width}×${canvas.height}`, roh: (data.text || '').trim().length, zeilen: (data.lines || []).length };
-      if (!Logik.hatGenugText(Logik.textAufbereiten(data))) {
-        await w.setParameters({ tessedit_pageseg_mode: '11' });    // verstreuter Text (Sprechblasen, Bildseiten)
-        ({ data } = await w.recognize(canvas));
-        this.info = { ...this.info, modus: 11, roh2: (data.text || '').trim().length, zeilen2: (data.lines || []).length };
+      for (const grad of drehungen) {
+        const bild = this.drehen(canvas, grad);
+        ({ data } = await w.recognize(bild));
+        if (bild !== canvas) bild.width = bild.height = 0;
+        const n = (data.text || '').trim().length;
+        versuche.push(`${grad}°:${n}`);
+        if (Logik.hatGenugText(Logik.textAufbereiten(data))) { gut = true; this.drehung = grad; break; }
       }
+      if (!gut) {
+        // verstreuter Text (Sprechblasen, Bildseiten)
+        await w.setParameters({ tessedit_pageseg_mode: '11' });
+        const bild = this.drehen(canvas, drehungen[0]);
+        ({ data } = await w.recognize(bild));
+        if (bild !== canvas) bild.width = bild.height = 0;
+        versuche.push(`dünn:${(data.text || '').trim().length}`);
+      }
+      this.info = { bild: `${canvas.width}×${canvas.height}`, versuche: versuche.join(' ') };
       return data;
     },
   };
@@ -855,7 +890,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const el = {
     buehne: $('buehne'), maskottchen: $('maskottchen'), blase: $('blase'),
     start: $('startKnopf'), steuerung: $('steuerung'), pause: $('pauseKnopf'), nochmal: $('nochmalKnopf'),
-    ecke: $('elternEcke'), tor: $('elternTor'), aufgabe: $('aufgabe'), antwort: $('antwort'),
+    ecke: $('elternKnopf'), tor: $('elternTor'), aufgabe: $('aufgabe'), antwort: $('antwort'),
     torOk: $('torOk'), torAbbrechen: $('torAbbrechen'), eltern: $('eltern'),
     tempo: $('tempo'), tempoWert: $('tempoWert'), stimmeWahl: $('stimmeWahl'), stimmeTesten: $('stimmeTesten'),
     empf: $('empfindlichkeit'), empfWert: $('empfWert'), diffWert: $('diffWert'), schwelleWert: $('schwelleWert'),
@@ -1062,7 +1097,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           zurueck: vorher === 'zurueck', zurueckSeitMs: Date.now() - app.zurueckSeit,
         });
     const i = Texterkennung.info || {};
-    app.ergebnis = `${entscheidung}, ${((performance.now() - t0) / 1000).toFixed(1)} s, Bild ${i.bild}, ` +
+    app.ergebnis = `${entscheidung}, ${((performance.now() - t0) / 1000).toFixed(1)} s, Bild ${i.bild} (${i.versuche}), ` +
       `${text.split(' ').filter(Boolean).length} Wörter: ${text.slice(0, 50)}`;
 
     // Während des Vorlesens nur bei echtem Umblättern eingreifen
@@ -1201,7 +1236,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   let loesung = 0;
   const druckStart = (e) => {
     e.preventDefault();
+    el.ecke.classList.add('drueckt');
     druckTimer = setTimeout(() => {
+      el.ecke.classList.remove('drueckt');
       const a = 3 + Math.floor(Math.random() * 7);
       const b = 3 + Math.floor(Math.random() * 7);
       loesung = a + b;
@@ -1211,7 +1248,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       el.antwort.focus();
     }, 2000);
   };
-  const druckEnde = () => clearTimeout(druckTimer);
+  const druckEnde = () => { clearTimeout(druckTimer); el.ecke.classList.remove('drueckt'); };
   el.ecke.addEventListener('touchstart', druckStart, { passive: false });
   el.ecke.addEventListener('mousedown', druckStart);
   ['touchend', 'touchcancel', 'mouseup', 'mouseleave'].forEach(t => el.ecke.addEventListener(t, druckEnde));

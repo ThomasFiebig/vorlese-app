@@ -145,13 +145,32 @@ button { font: inherit; border: 0; cursor: pointer; }
 }
 #kamera.versteckt, #buehne.start #kamera { display: none; }
 
-/* ===== Versteckte Ecke für den Elternbereich ===== */
-#elternEcke {
+/* ===== Zahnrad für den Elternbereich (2 s drücken) ===== */
+#elternKnopf {
   position: fixed;
-  top: 0; left: 0;
-  width: 80px; height: 80px;
+  top: calc(env(safe-area-inset-top) + 10px);
+  right: calc(env(safe-area-inset-right) + 10px);
   z-index: 10;
+  width: 46px; height: 46px;
+  border-radius: 50%;
+  background: rgba(255,255,255,.55);
+  color: #8e8a96;
+  display: grid; place-items: center;
+  padding: 0;
+  -webkit-touch-callout: none;
 }
+#elternKnopf svg { width: 26px; height: 26px; }
+/* Füllring während des Drückens */
+#elternKnopf::after {
+  content: ''; position: absolute; inset: -4px; border-radius: 50%;
+  background: conic-gradient(var(--blau) var(--fuellung, 0%), transparent 0);
+  -webkit-mask: radial-gradient(circle, transparent 24px, #000 25px);
+          mask: radial-gradient(circle, transparent 24px, #000 25px);
+  opacity: 0;
+}
+#elternKnopf.drueckt::after { opacity: 1; animation: fuellen 2s linear forwards; }
+@property --fuellung { syntax: '<percentage>'; inherits: false; initial-value: 0%; }
+@keyframes fuellen { to { --fuellung: 100%; } }
 
 /* ===== Elternbereich ===== */
 .overlay {
@@ -210,7 +229,7 @@ button { font: inherit; border: 0; cursor: pointer; }
 /* ===== Diagnose-Zeile (Test) ===== */
 #diagnose {
   position: absolute;
-  top: 6px; left: 90px; right: 8px;
+  top: 6px; left: 12px; right: 70px;
   font: 12px/1.3 ui-monospace, Menlo, monospace;
   color: #333;
   background: rgba(255,255,255,.8);
