@@ -43,4 +43,8 @@ Zahnrad oben rechts 2 Sekunden gedrückt halten → Rechenaufgabe → Einstellun
 - Standard: „Thorsten fröhlich“ (`stimmen/de_DE-thorsten_emotional-medium.onnx`, Lizenz CC0). Im Elternbereich: ruhig, müde (Gute-Nacht), Handy-Stimme als Notlösung.
 - Bausteine in `vendor/`: onnxruntime-web 1.18.0 (MIT, Microsoft), piper_phonemize aus @diffusionstudio/piper-wasm 1.0.0 (MIT, enthält espeak-ng = **GPL-3** → vor einem Verkauf rechtlich prüfen).
 - Erster Start lädt einmalig ca. 110 MB (Stimme 77 MB, Lautschrift 18 MB, Rechenkern 10 MB), danach offline aus dem Cache.
-- Gespeichert wird nur der erkannte Text (ca. 1 KB pro Seite), kein Audio; Einträge werden nach 30 Tagen gelöscht.
+- Gespeichert wird nur der erkannte Text (ca. 1 KB pro Seite) und ein 64-Bit-Bildfingerabdruck, kein Foto und kein Audio; Einträge werden nach 30 Tagen gelöscht.
+
+## KI-Lesen
+- Foto (max. 1600 px, JPEG) → eigener Cloudflare-Worker `vorlese-ki` (Code liegt außerhalb dieses Repos) → Claude (Opus 5.5 oder Haiku 5.5, umschaltbar im Elternbereich) → Text pro Buchseite in Lesereihenfolge, Comics Sprechblase für Sprechblase.
+- Schon bekannte Aufnahmen (Fingerabdruck) werden ohne KI-Anfrage wiederverwendet. Ohne Internet: eingebaute Texterkennung.

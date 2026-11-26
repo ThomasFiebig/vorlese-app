@@ -286,6 +286,66 @@ const Logik = (() => {
     return 'zuFrueh';
   }
 
+  /**
+   * Bild-Fingerabdruck (dHash, 64 Bit als 16 Hex-Zeichen) aus einem 9×8-Graustufenbild.
+   * Ähnliche Bilder → wenige abweichende Bits. Damit erkennt die App eine schon
+   * gelesene Seite wieder, ohne die KI zu fragen. Das Bild selbst wird nicht gespeichert.
+   */
+  function fingerabdruck(grau) {
+    let hex = '';
+    for (let y = 0; y < 8; y++) {
+      let nibbleHi = 0, nibbleLo = 0;
+      for (let x = 0; x < 8; x++) {
+        const bit = grau[y * 9 + x] > grau[y * 9 + x + 1] ? 1 : 0;
+        if (x < 4) nibbleHi = (nibbleHi << 1) | bit; else nibbleLo = (nibbleLo << 1) | bit;
+      }
+      hex += nibbleHi.toString(16) + nibbleLo.toString(16);
+    }
+    return hex;
+  }
+
+  /** Anzahl unterschiedlicher Bits zweier Fingerabdrücke (0 = gleich, 64 = völlig anders). */
+  function hamming(a, b) {
+    if (!a || !b || a.length !== b.length) return 64;
+    let n = 0;
+    for (let i = 0; i < a.length; i++) {
+      let x = parseInt(a[i], 16) ^ parseInt(b[i], 16);
+      while (x) { n += x & 1; x >>= 1; }
+    }
+    return n;
+  }
+
+  /** KI-Antwort → ein Vorlesetext pro Buchseite (in Lesereihenfolge). */
+  function kiTexte(antwort) {
+    const satz = (t) => { t = t.trim(); return /[.!?…"“”»«']$/.test(t) ? t : t + '.'; };
+    return ((antwort && antwort.seiten) || [])
+      .map(s => (s.abschnitte || []).map(a => a.text || '').filter(t => t.trim()).map(satz).join(' '))
+      .filter(t => t.trim());
+  }
+
+  /**
+   * Entscheidung im KI-Modus. Die KI liefert pro sichtbarer Buchseite einen Text.
+   * Merkt sich, was schon gelesen ist: Bei einer Doppelseite, deren linke Seite
+   * schon vorgelesen wurde, wird nur die rechte gelesen.
+   * @returns {{entscheidung: string, teile?: string[]}}
+   */
+  function kiEntscheidung({ texte, seite, fertig, zurueck = false, zurueckSeitMs = 0, geduldMs = 20000, gelesen = [] }) {
+    const sichtbar = (texte || []).filter(t => t && t.trim());
+    if (!sichtbar.length) return { entscheidung: 'leer' };
+    const gleich = (a, b) => normalisieren(a) === normalisieren(b) || aehnlichkeit(a, b) >= 0.5;
+    const teileJetzt = seite ? (seite.teile || [seite.text]) : [];
+    const aktuellSichtbar = sichtbar.some(t => teileJetzt.some(p => gleich(t, p)));
+    if (seite && !fertig) {
+      if (aktuellSichtbar) return { entscheidung: zurueck ? 'zurueckGeblaettert' : 'gleicheSeite' };
+      if (zurueck && zurueckSeitMs >= geduldMs) return { entscheidung: 'neueSeite', teile: sichtbar };
+      return { entscheidung: 'zuFrueh' };
+    }
+    const neu = sichtbar.filter(t => !gelesen.some(g => gleich(t, g)));
+    if (neu.length) return { entscheidung: 'neueSeite', teile: neu };
+    if (aktuellSichtbar) return { entscheidung: 'gleicheSeite' };
+    return { entscheidung: 'neueSeite', teile: sichtbar };   // zu einer früheren Seite zurückgeblättert → nochmal
+  }
+
   /** Schlüssel für den Seitenzähler, z. B. "2026-11". */
   function monatsSchluessel(datum = new Date()) {
     return `${datum.getFullYear()}-${String(datum.getMonth() + 1).padStart(2, '0')}`;
@@ -298,6 +358,7 @@ const Logik = (() => {
     zuGrau, bildDifferenz, schwellenAusEmpfindlichkeit, UmblaetterErkenner,
     textAufbereiten, hatGenugText, normalisieren, hashText, aehnlichkeit,
     inStueckeTeilen, monatsSchluessel, ABO_GRENZEN, schaerfe, seitenEntscheidung,
+    fingerabdruck, hamming, kiTexte, kiEntscheidung,
   };
 })();
 
@@ -316,7 +377,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
      Einstellungen (localStorage, mit Absicherung für private Fenster)
      ------------------------------------------------------------------- */
   const Einstellungen = {
-    standard: { tempo: 0.9, stimme: 'piper:0', empfindlichkeit: 5, vorschau: true, diagnose: true },
+    standard: { tempo: 0.9, stimme: 'piper:0', empfindlichkeit: 5, vorschau: true, diagnose: true, leser: 'ki-opus' },
     laden() {
       try {
         return { ...this.standard, ...JSON.parse(localStorage.getItem('vorlese-einstellungen') || '{}') };
@@ -920,6 +981,73 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
 
   /* -------------------------------------------------------------------
+     5b. KI-LESER – Foto an den eigenen Cloudflare-Worker, der Claude fragt.
+     Der API-Schlüssel liegt nur im Worker. Ohne Internet: eingebaute Texterkennung.
+     ------------------------------------------------------------------- */
+  const KI_DIENST = 'https://vorlese-ki.news-3dbe51.workers.dev/lesen';
+  const KiLeser = {
+    info: '',
+    async lesen(canvas, modell) {
+      // auf 1600 px verkleinern (Claude rechnet ohnehin nicht mit mehr), als JPEG senden
+      const m = Math.min(1, 1600 / Math.max(canvas.width, canvas.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(canvas.width * m);
+      c.height = Math.round(canvas.height * m);
+      c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+      const bild = c.toDataURL('image/jpeg', 0.85).split(',')[1];
+      c.width = c.height = 0;
+      const abbruch = new AbortController();
+      const zeit = setTimeout(() => abbruch.abort(), 40000);
+      try {
+        const antwort = await fetch(KI_DIENST, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ bild, modell }),
+          signal: abbruch.signal,
+        });
+        const daten = await antwort.json().catch(() => ({}));
+        if (!antwort.ok) throw new Error(daten.fehler || `Dienst ${antwort.status}`);
+        this.info = `${daten.modell} ${(daten.ms / 1000).toFixed(1)} s, ${daten.tokens.ein}+${daten.tokens.aus} Token` +
+          (daten.hinweis ? `, Hinweis: ${daten.hinweis}` : '');
+        return daten;
+      } finally {
+        clearTimeout(zeit);
+      }
+    },
+  };
+
+  /** 9×8-Fingerabdruck eines Bildes (für "kenne ich schon"). */
+  const fpLeinwand = Object.assign(document.createElement('canvas'), { width: 9, height: 8 });
+  function fingerabdruckVon(canvas) {
+    const ctx = fpLeinwand.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(canvas, 0, 0, 9, 8);
+    return Logik.fingerabdruck(Logik.zuGrau(ctx.getImageData(0, 0, 9, 8).data));
+  }
+
+  /** Erinnerung an schon gelesene Aufnahmen: nur Fingerabdruck + Text, 30 Tage, max. 300. */
+  const Aufnahmen = {
+    liste: [],
+    laden() {
+      try { this.liste = JSON.parse(localStorage.getItem('vorlese-aufnahmen') || '[]'); } catch (e) { this.liste = []; }
+      const grenze = Date.now() - 30 * 86400000;
+      this.liste = this.liste.filter(a => a.zeit > grenze);
+    },
+    finden(fp) {
+      let bester = null, abstand = 99;
+      for (const a of this.liste) { const d = Logik.hamming(fp, a.fp); if (d < abstand) { abstand = d; bester = a; } }
+      return abstand <= 6 ? bester : null;
+    },
+    merken(fp, texte) {
+      this.liste.push({ fp, texte, zeit: Date.now() });
+      if (this.liste.length > 300) this.liste.shift();
+      try { localStorage.setItem('vorlese-aufnahmen', JSON.stringify(this.liste)); } catch (e) { /* voll/privat */ }
+    },
+    leeren() { this.liste = []; try { localStorage.removeItem('vorlese-aufnahmen'); } catch (e) { /* egal */ } },
+  };
+  Aufnahmen.laden();
+
+
+  /* -------------------------------------------------------------------
      6. APP – Ablauf und Oberfläche
      ------------------------------------------------------------------- */
   const $ = (id) => document.getElementById(id);
@@ -932,7 +1060,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     tempo: $('tempo'), tempoWert: $('tempoWert'), stimmeWahl: $('stimmeWahl'), stimmeTesten: $('stimmeTesten'),
     empf: $('empfindlichkeit'), empfWert: $('empfWert'), diffWert: $('diffWert'), schwelleWert: $('schwelleWert'),
     vorschau: $('vorschau'), seitenZahl: $('seitenZahl'), monatName: $('monatName'), cacheZahl: $('cacheZahl'),
-    cacheLeeren: $('cacheLeeren'), diagnoseWahl: $('diagnoseWahl'), testbild: $('testbild'), letzterText: $('letzterText'), elternZu: $('elternZu'),
+    cacheLeeren: $('cacheLeeren'), diagnoseWahl: $('diagnoseWahl'), leserWahl: $('leserWahl'), testbild: $('testbild'), letzterText: $('letzterText'), elternZu: $('elternZu'),
   };
 
   const einstellungen = Einstellungen.laden();
@@ -946,6 +1074,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     elternOffen: false,
     letzteSeite: null,     // { text, audio }
     seite: null,           // Seite, die gerade gelesen wird
+    seiteFp: null,         // Bild-Fingerabdruck dazu (KI-Modus)
+    seiteTexte: [],        // alle Texte auf diesem Bild
+    gelesen: [],           // zuletzt gelesene Seitentexte (für Doppelseiten)
     position: 0,           // aktueller Satz dieser Seite
     fertig: true,          // Seite zu Ende gelesen?
     pruefen: false,        // Texterkennung läuft gerade
@@ -1171,11 +1302,34 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const imHintergrund = vorher === 'liest';
     if (!imHintergrund) setzeZustand('denkt');
     const t0 = performance.now();
-    let text = '';
+    let text = '', texte = null, quelle = '', fp = null;
     try {
-      text = Logik.textAufbereiten(await Texterkennung.lesen(canvas));
+      if (einstellungen.leser !== 'offline') {
+        // KI-Modus: erst schauen, ob wir das Bild schon kennen (kostet nichts), sonst KI fragen
+        fp = fingerabdruckVon(canvas);
+        const bekannt = Aufnahmen.finden(fp);
+        if (app.seiteFp && Logik.hamming(fp, app.seiteFp) <= 10) {
+          texte = app.seiteTexte; quelle = 'gleiches Bild';
+        } else if (bekannt) {
+          texte = bekannt.texte; quelle = 'Erinnerung';
+        } else {
+          try {
+            texte = Logik.kiTexte(await KiLeser.lesen(canvas, einstellungen.leser === 'ki-haiku' ? 'haiku' : 'opus'));
+            quelle = KiLeser.info;
+            Aufnahmen.merken(fp, texte);
+          } catch (e) {
+            app.fehler = 'KI: ' + (e && e.message || e) + ' → Offline-Texterkennung';
+            texte = null;
+          }
+        }
+      }
+      if (!texte) {
+        text = Logik.textAufbereiten(await Texterkennung.lesen(canvas));
+        const i = Texterkennung.info || {};
+        quelle = `Texterkennung, Bild ${i.bild} (${i.versuche})`;
+      }
     } catch (e) {
-      console.error('Texterkennung fehlgeschlagen', e);
+      console.error('Lesen fehlgeschlagen', e);
       app.fehler = 'Texterkennung: ' + (e && e.message || e);
     } finally {
       canvas.width = canvas.height = 0;  // Bild verwerfen
@@ -1183,14 +1337,27 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
     if (app.pausiert) return;
 
-    const entscheidung = erzwingen
-      ? (Logik.hatGenugText(text) ? 'neueSeite' : 'leer')
-      : Logik.seitenEntscheidung({
-          text, seite: app.seite, fertig: app.fertig,
-          zurueck: vorher === 'zurueck', zurueckSeitMs: Date.now() - app.zurueckSeit,
-        });
-    const i = Texterkennung.info || {};
-    app.ergebnis = `${entscheidung}, ${((performance.now() - t0) / 1000).toFixed(1)} s, Bild ${i.bild} (${i.versuche}), ` +
+    let entscheidung, teile;
+    if (texte) {
+      const d = erzwingen
+        ? { entscheidung: texte.length ? 'neueSeite' : 'leer', teile: texte }
+        : Logik.kiEntscheidung({
+            texte, seite: app.seite, fertig: app.fertig, gelesen: app.gelesen,
+            zurueck: vorher === 'zurueck', zurueckSeitMs: Date.now() - app.zurueckSeit,
+          });
+      entscheidung = d.entscheidung;
+      teile = d.teile;
+      text = texte.join(' ');
+    } else {
+      entscheidung = erzwingen
+        ? (Logik.hatGenugText(text) ? 'neueSeite' : 'leer')
+        : Logik.seitenEntscheidung({
+            text, seite: app.seite, fertig: app.fertig,
+            zurueck: vorher === 'zurueck', zurueckSeitMs: Date.now() - app.zurueckSeit,
+          });
+      teile = [text];
+    }
+    app.ergebnis = `${entscheidung}, ${((performance.now() - t0) / 1000).toFixed(1)} s, ${quelle}, ` +
       `${text.split(' ').filter(Boolean).length} Wörter: ${text.slice(0, 50)}`;
 
     // Während des Vorlesens nur bei echtem Umblättern eingreifen
@@ -1224,12 +1391,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
       case 'neueSeite':
         Vorleser.stopp();
-        return neueSeiteLesen(text);
+        return neueSeiteLesen(teile, texte ? fp : null, texte);
     }
   }
 
   /** Neue Seite: zählen, merken (nur Text, 30 Tage), von vorn vorlesen. */
-  async function neueSeiteLesen(text) {
+  async function neueSeiteLesen(teile, fp = null, alleTexte = null) {
+    const text = teile.join(' ');
     let seite = null;
     try {
       seite = await Speicher.aehnlicheSeite(text);
@@ -1242,8 +1410,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       console.error('Speicher nicht verfügbar', e);
       seite = { text, audio: null };
     }
+    seite.teile = teile;
     app.seite = seite;
     app.letzteSeite = seite;
+    app.seiteFp = fp;                       // Fingerabdruck der Aufnahme (KI-Modus)
+    app.seiteTexte = alleTexte || teile;    // alles, was auf dem Bild zu sehen war
+    app.gelesen.push(...teile);
+    if (app.gelesen.length > 60) app.gelesen.splice(0, app.gelesen.length - 60);
     app.position = 0;
     app.fertig = false;
     return seiteLesen(0);
@@ -1378,6 +1551,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     el.schwelleWert.textContent = erkenner.bewegung.toFixed(0);
     el.vorschau.checked = einstellungen.vorschau;
     el.diagnoseWahl.checked = einstellungen.diagnose;
+    el.leserWahl.value = einstellungen.leser;
     stimmenListeFuellen();
     el.letzterText.textContent = app.letzteSeite ? `Zuletzt erkannt: ${app.letzteSeite.text}` : '';
     try {
@@ -1432,6 +1606,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   });
   vorschauAnwenden();
   el.diagnoseWahl.addEventListener('change', () => { einstellungen.diagnose = el.diagnoseWahl.checked; speichern(); });
+  el.leserWahl.addEventListener('change', () => { einstellungen.leser = el.leserWahl.value; speichern(); });
 
   // "Cache leeren" mit zweitem Tipp zur Bestätigung (keine Browser-Dialoge)
   let leerenBestaetigen = false;
@@ -1444,6 +1619,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
     leerenBestaetigen = false;
     try { await Speicher.leeren(); } catch (e) { /* egal */ }
+    Aufnahmen.leeren();
+    app.gelesen = [];
     app.letzteSeite = null;
     el.cacheZahl.textContent = '0';
     el.cacheLeeren.textContent = 'Geleert ✓';
@@ -1486,5 +1663,5 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   // Für Fehlersuche in der Konsole
-  window.VorleseApp = { app, erkenner, Speicher, Vorleser, Texterkennung, Logik, seitePruefen, Ton };
+  window.VorleseApp = { app, erkenner, Speicher, Vorleser, Texterkennung, Logik, seitePruefen, Ton, KiLeser, Aufnahmen };
 }

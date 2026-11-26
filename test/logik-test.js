@@ -163,6 +163,47 @@ test('Seitenentscheidung: zu früh umgeblättert, zurück, weiter', () => {
   assert.strictEqual(E({ text: B, seite: A, fertig: true }), 'neueSeite');                    // ordentlich umgeblättert
 });
 
+test('Fingerabdruck und Hamming-Abstand', () => {
+  const a = new Uint8Array(72).map((_, i) => (i * 37) % 256);
+  const b = Uint8Array.from(a); b[3] = 255 - b[3];          // ein Pixel anders
+  const c = new Uint8Array(72).map((_, i) => (i * 91 + 13) % 256);
+  const fa = L.fingerabdruck(a), fb = L.fingerabdruck(b), fc = L.fingerabdruck(c);
+  assert.match(fa, /^[0-9a-f]{16}$/);
+  assert.strictEqual(L.hamming(fa, fa), 0);
+  assert.ok(L.hamming(fa, fb) <= 2);
+  assert.ok(L.hamming(fa, fc) > 10);
+});
+
+test('KI-Antwort → Seitentexte', () => {
+  const t = L.kiTexte({ seiten: [
+    { position: 'links', art: 'bild', abschnitte: [] },
+    { position: 'rechts', art: 'comic', abschnitte: [{ sprecher: 'Tick', text: 'Onkel Donald' }, { sprecher: '', text: 'Am nächsten Morgen …' }] },
+  ] });
+  assert.deepStrictEqual(t, ['Onkel Donald. Am nächsten Morgen …']);
+  assert.deepStrictEqual(L.kiTexte({ seiten: [], hinweis: 'unscharf' }), []);
+});
+
+test('KI-Entscheidung: Doppelseite, links schon gelesen → nur rechts', () => {
+  const L1 = 'Die kleine Spinne freute sich sehr auf ihren Geburtstag am nächsten Tag.';
+  const R1 = 'Am nächsten Morgen sind es die ersten Sonnenstrahlen, die die kleine Spinne wach kitzeln.';
+  const L2 = 'Am Abend kam der Mond über den Berg und alle Tiere schliefen.';
+  const E = L.kiEntscheidung;
+  // erste Doppelseite komplett neu → beide Seiten
+  assert.deepStrictEqual(E({ texte: [L1, R1], seite: null, fertig: true, gelesen: [] }), { entscheidung: 'neueSeite', teile: [L1, R1] });
+  // links gelesen, fertig → nur rechts
+  assert.deepStrictEqual(E({ texte: [L1, R1], seite: { text: L1, teile: [L1] }, fertig: true, gelesen: [L1] }), { entscheidung: 'neueSeite', teile: [R1] });
+  // beide gelesen, liegt noch da → gleiche Seite
+  assert.strictEqual(E({ texte: [L1, R1], seite: { text: R1, teile: [R1] }, fertig: true, gelesen: [L1, R1] }).entscheidung, 'gleicheSeite');
+  // während des Lesens umgeblättert → zu früh
+  assert.strictEqual(E({ texte: [L2], seite: { text: R1, teile: [R1] }, fertig: false, gelesen: [L1, R1] }).entscheidung, 'zuFrueh');
+  // zurückgeblättert
+  assert.strictEqual(E({ texte: [L1, R1], seite: { text: R1, teile: [R1] }, fertig: false, zurueck: true, gelesen: [L1, R1] }).entscheidung, 'zurueckGeblaettert');
+  // fertig, Kind blättert zu einer früheren Seite zurück → nochmal vorlesen
+  assert.deepStrictEqual(E({ texte: [L1, R1], seite: { text: L2, teile: [L2] }, fertig: true, gelesen: [L1, R1, L2] }), { entscheidung: 'neueSeite', teile: [L1, R1] });
+  // nichts lesbar
+  assert.strictEqual(E({ texte: [], seite: null, fertig: true }).entscheidung, 'leer');
+});
+
 test('Monatsschlüssel', () => {
   assert.strictEqual(L.monatsSchluessel(new Date(2026, 0, 5)), '2026-01');
   assert.strictEqual(L.monatsSchluessel(new Date(2026, 10, 30)), '2026-11');
