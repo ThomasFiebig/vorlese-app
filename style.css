@@ -238,3 +238,20 @@ button { font: inherit; border: 0; cursor: pointer; }
   pointer-events: none;
 }
 #maskottchen { cursor: pointer; }
+
+/* ===== Ladeanzeige ===== */
+#laden {
+  position: absolute; left: 50%; bottom: -14%;
+  transform: translateX(-50%);
+  width: min(70vw, 420px);
+  background: rgba(255,255,255,.9);
+  border-radius: 16px; padding: 10px 14px;
+  box-shadow: 0 6px 0 rgba(0,0,0,.08);
+  text-align: center;
+}
+#laden[hidden] { display: none; }
+#laden .spur { height: 14px; border-radius: 7px; background: #e3e0ea; overflow: hidden; }
+#laden .spur i { display: block; height: 100%; width: 3%; border-radius: 7px; background: var(--gruen); transition: width .4s; }
+#laden .spur i.unbestimmt { width: 35% !important; animation: hinUndHer 1.2s ease-in-out infinite alternate; }
+@keyframes hinUndHer { from { margin-left: 0; } to { margin-left: 65%; } }
+#laden p { margin: 8px 0 0; font-size: 15px; font-weight: 700; color: #555; }

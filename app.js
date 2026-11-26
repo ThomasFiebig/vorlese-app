@@ -527,12 +527,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   /** Datei laden und Fortschritt melden (für das große Stimmenmodell). */
-  async function ladenMitFortschritt(url, melden) {
+  async function ladenMitFortschritt(url, melden, erwartet = 0) {
     const antwort = await fetch(url);
     if (!antwort.ok) throw new Error(`${url}: ${antwort.status}`);
     // Content-Length nur als Schätzung für die Prozentanzeige: Server (z. B. GitHub Pages)
     // liefern komprimiert aus, dann ist die echte Datei größer als angegeben.
-    const gesamt = +antwort.headers.get('Content-Length') || 0;
+    const gesamt = erwartet || +antwort.headers.get('Content-Length') || 0;
     if (!antwort.body) return await antwort.arrayBuffer();
     const leser = antwort.body.getReader();
     const teile = [];
@@ -559,6 +559,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   class PiperStimme {
     constructor() {
       this.modell = 'stimmen/de_DE-thorsten_emotional-medium.onnx';
+      this.modellGroesse = 76745905;   // Bytes (für Prozent- und Restzeitanzeige)
+      this.fortschritt = 0;            // 0–1 beim Herunterladen
+      this.restSekunden = null;
       this.sprecher = 0;        // 0 = fröhlich, 4 = neutral, 5 = müde (Gute-Nacht)
       this.tempo = 0.9;         // < 1 = langsamer
       this.status = 'nicht geladen';
@@ -576,7 +579,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         ort.env.wasm.wasmPaths = new URL('vendor/ort/', location.href).href;
         ort.env.wasm.numThreads = 1;   // ohne SharedArrayBuffer, läuft auf allen Handys
         this.konfig = await (await fetch(this.modell + '.json')).json();
-        const puffer = await ladenMitFortschritt(this.modell, (a) => { this.status = `Stimme lädt ${Math.round(a * 100)} %`; });
+        const start = performance.now();
+        const puffer = await ladenMitFortschritt(this.modell, (a) => {
+          this.fortschritt = a;
+          const vergangen = (performance.now() - start) / 1000;
+          this.restSekunden = a > 0.02 ? Math.round(vergangen * (1 - a) / a) : null;
+          this.status = `Stimme lädt ${Math.round(a * 100)} %`;
+        }, this.modellGroesse);
+        this.fortschritt = 1;
         this.status = 'Stimme startet …';
         this.sitzung = await ort.InferenceSession.create(puffer, { executionProviders: ['wasm'] });
         this.phonemizer = (await import('./vendor/piper/piper_phonemize.mjs')).createPiperPhonemize;
@@ -914,6 +924,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
      ------------------------------------------------------------------- */
   const $ = (id) => document.getElementById(id);
   const el = {
+    laden: $('laden'), ladenText: $('ladenText'), ladenBalken: $('ladenBalken'),
     buehne: $('buehne'), maskottchen: $('maskottchen'), blase: $('blase'),
     start: $('startKnopf'), steuerung: $('steuerung'), pause: $('pauseKnopf'), nochmal: $('nochmalKnopf'),
     ecke: $('elternKnopf'), tor: $('elternTor'), aufgabe: $('aufgabe'), antwort: $('antwort'),
@@ -1001,6 +1012,30 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     if (Ton.ctx && Ton.ctx.state !== 'running') Ton.ctx.resume().catch(() => {});
   });
 
+  /* ---------- Ladeanzeige beim Start ---------- */
+  function ladeAnzeigeAktualisieren() {
+    const P = Vorleser.piper;
+    const stimmeFertig = Vorleser.stimme !== P || P.status === 'bereit' || /^Fehler/.test(P.status);
+    const ocrFertig = Texterkennung.status === 'bereit' || /^Fehler/.test(Texterkennung.status);
+    if (stimmeFertig && ocrFertig) { el.laden.hidden = true; return; }
+    let text, anteil = null;
+    if (!stimmeFertig && /lädt/.test(P.status)) {
+      anteil = P.fortschritt;
+      text = `Stimme wird geladen: ${Math.round(anteil * 100)} %` +
+        (P.restSekunden != null ? ` · noch ca. ${P.restSekunden < 60 ? P.restSekunden + ' Sek.' : Math.ceil(P.restSekunden / 60) + ' Min.'}` : '');
+    } else if (!stimmeFertig) {
+      text = 'Stimme wird vorbereitet … (einige Sekunden)';
+    } else {
+      const m = /(\d+) %/.exec(Texterkennung.status);
+      anteil = m && /load/.test(Texterkennung.status) ? Number(m[1]) / 100 : null;
+      text = 'Texterkennung wird vorbereitet …';
+    }
+    el.laden.hidden = false;
+    el.ladenText.textContent = text;
+    el.ladenBalken.classList.toggle('unbestimmt', anteil == null);
+    el.ladenBalken.style.width = anteil == null ? '' : `${Math.max(3, anteil * 100)}%`;
+  }
+
   /* ---------- Start ---------- */
   el.start.addEventListener('click', async () => {
     // iPhone: Ton muss durch einen Tipp "freigeschaltet" werden
@@ -1013,12 +1048,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     setzeZustand('denkt');
     Texterkennung.vorbereiten().catch(() => {});
     bildschirmWachHalten();
+    const ladeAnzeige = setInterval(ladeAnzeigeAktualisieren, 400);
+    ladeAnzeigeAktualisieren();
 
     try {
       await Kamera.starten();
     } catch (e) {
       console.error(e);
       app.fehler = 'Kamera: ' + (e && e.message || e);
+      clearInterval(ladeAnzeige); el.laden.hidden = true;
       blase('📷 ?', 8000);
       Vorleser.stimme.sprich('Ich kann die Kamera nicht benutzen. Frag bitte Mama oder Papa.');
       setzeZustand('pause');
@@ -1030,16 +1068,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     } catch (e) {
       console.error(e);
       app.fehler = 'Texterkennung laden: ' + (e && e.message || e);
+      clearInterval(ladeAnzeige); el.laden.hidden = true;
       blase('📶 ?', 8000);
       Vorleser.stimme.sprich('Ich muss erst etwas aus dem Internet laden. Frag bitte Mama oder Papa.');
       setzeZustand('pause');
       return;
     }
 
-    // Stimme fertig laden (beim allerersten Start einmalig ca. 75 MB), Fortschritt in der Sprechblase
-    const anzeige = setInterval(() => {
-      if (/lädt \d+/.test(Vorleser.piper.status)) blase('⏳ ' + Vorleser.piper.status.replace(/\D+/g, '') + ' %', 1500);
-    }, 1000);
+    // Stimme fertig laden (beim allerersten Start einmalig ca. 77 MB)
     try {
       await stimmeBereit;
     } catch (e) {
@@ -1047,8 +1083,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       app.fehler = 'Stimme: ' + (e && e.message || e);
       Vorleser.waehle('handy', einstellungen.tempo);   // Notlösung, damit das Kind trotzdem etwas hört
     } finally {
-      clearInterval(anzeige);
-      el.blase.hidden = true;
+      clearInterval(ladeAnzeige);
+      el.laden.hidden = true;
     }
     await Vorleser.stimme.sprich('Hallo! Ich schaue jetzt in dein Buch.');
 
