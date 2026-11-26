@@ -1337,8 +1337,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     druckTimer = setTimeout(() => {
       el.ecke.classList.remove('drueckt');
       // Mal- oder Geteilt-Aufgabe (für Vorschulkinder zu schwer, für Eltern leicht)
-      const a = 3 + Math.floor(Math.random() * 7);
-      const b = 3 + Math.floor(Math.random() * 7);
+      const a = 2 + Math.floor(Math.random() * 4);   // 2–5: kleines Einmaleins
+      const b = 2 + Math.floor(Math.random() * 4);
       if (Math.random() < 0.5) {
         loesung = a * b;
         el.aufgabe.textContent = `${a} × ${b} = ?`;
