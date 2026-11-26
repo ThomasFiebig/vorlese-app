@@ -96,6 +96,15 @@ test('Textaufbereitung: Zeilen mit niedriger Konfidenz werden verworfen', () => 
   assert.strictEqual(t, 'Es war einmal ein Bär.');
 });
 
+test('Textaufbereitung: einzelne unsichere Wörter fallen weg, nicht die ganze Zeile', () => {
+  const t = L.textAufbereiten({ lines: [
+    { text: 'Die kleine Spinne freute sich\n', confidence: 45, words: [
+      { text: 'Die', confidence: 90 }, { text: 'kleine', confidence: 88 }, { text: 'Spinne', confidence: 60 },
+      { text: 'freute', confidence: 85 }, { text: 'sich', confidence: 92 }, { text: '~x', confidence: 10 } ] },
+  ] });
+  assert.strictEqual(t, 'Die kleine Spinne freute sich');
+});
+
 test('Genug Text vs. Bildseite', () => {
   assert.ok(L.hatGenugText('Es war einmal ein Bär.'));
   assert.ok(!L.hatGenugText(''));

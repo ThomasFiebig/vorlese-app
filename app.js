@@ -142,14 +142,18 @@ const Logik = (() => {
    * @param {object|string} daten Tesseract-Ergebnis (data) oder reiner Text
    * @param {number} minKonfidenz Zeilen darunter werden verworfen (0–100)
    */
-  function textAufbereiten(daten, minKonfidenz = 50) {
+  function textAufbereiten(daten, minKonfidenz = 30) {
     let roh;
     if (typeof daten === 'string') {
       roh = daten;
     } else if (daten && Array.isArray(daten.lines) && daten.lines.length) {
+      // Pro Zeile nur die einzelnen sehr unsicheren Wörter verwerfen –
+      // früher fiel bei einer unsicheren Zeile die ganze Zeile weg ("überlesene Wörter").
       roh = daten.lines
-        .filter(z => (z.confidence ?? 100) >= minKonfidenz)
-        .map(z => z.text)
+        .map(z => Array.isArray(z.words) && z.words.length
+          ? z.words.filter(w => (w.confidence ?? 100) >= minKonfidenz).map(w => w.text).join(' ')
+          : ((z.confidence ?? 100) >= minKonfidenz ? z.text.trim() : ''))
+        .filter(Boolean)
         .join('\n');
     } else {
       roh = (daten && daten.text) || '';
@@ -750,6 +754,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     vorher: null,
     ersatz: null,
 
+    /** Kamera aus und wieder an (z. B. nach dem Sperren des Handys). */
+    async neuStarten() {
+      if (this.startet) return this.startet;
+      this.startet = (async () => {
+        try { if (this.strom) this.strom.getTracks().forEach(t => t.stop()); } catch (e) { /* egal */ }
+        this.strom = null;
+        this.vorher = null;
+        await this.starten();
+      })().finally(() => { this.startet = null; this.dunkelSeit = 0; });
+      return this.startet;
+    },
+
+    /** Läuft die Kamera noch? (iOS beendet sie beim Sperren oder liefert schwarze Bilder) */
+    laeuft() {
+      const spur = this.strom && this.strom.getVideoTracks()[0];
+      return !!(spur && spur.readyState === 'live' && !spur.muted && !this.video.paused);
+    },
+
     async starten() {
       this.strom = await navigator.mediaDevices.getUserMedia({
         audio: false,
@@ -775,6 +797,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const pixel = ctx.getImageData(0, 0, this.klein.width, this.klein.height).data;
       // zwei Puffer abwechselnd nutzen, damit nicht jedes Bild neuen Speicher braucht
       const neu = Logik.zuGrau(pixel, this.ersatz);
+      // mittlere Helligkeit merken: dauerhaft fast 0 = Kamera liefert nur Schwarz
+      let summe = 0;
+      for (let i = 0; i < neu.length; i += 8) summe += neu[i];
+      this.helligkeit = summe / (neu.length / 8);
       const d = this.vorher ? Logik.bildDifferenz(neu, this.vorher) : 0;
       this.ersatz = this.vorher;
       this.vorher = neu;
@@ -948,7 +974,31 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     } catch (e) { /* nicht unterstützt oder abgelehnt – App läuft trotzdem */ }
   }
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && app.zustand !== 'start') bildschirmWachHalten();
+    if (document.visibilityState !== 'visible' || app.zustand === 'start') return;
+    bildschirmWachHalten();
+    // Nach dem Entsperren: Ton und Kamera wieder in Gang bringen
+    if (Ton.ctx && Ton.ctx.state !== 'running') Ton.ctx.resume().catch(() => {});
+    setTimeout(kameraPruefen, 600);
+  });
+
+  /** Kamera tot oder schwarz → neu starten; klappt das nicht, Eltern Bescheid geben. */
+  async function kameraPruefen() {
+    if (app.zustand === 'start' || Kamera.startet) return;
+    const schwarz = Kamera.dunkelSeit && Date.now() - Kamera.dunkelSeit > 2000;
+    if (Kamera.laeuft() && !schwarz) return;
+    try {
+      await Kamera.neuStarten();
+      app.fehler = '';
+      erkenner.zuruecksetzen(false);
+    } catch (e) {
+      app.fehler = 'Kamera: ' + (e && e.message || e);
+      blase('📷 ?', 8000);
+    }
+  }
+
+  // Jeder Tipp auf den Bildschirm weckt den Ton wieder (iOS stoppt ihn beim Sperren)
+  document.addEventListener('pointerdown', () => {
+    if (Ton.ctx && Ton.ctx.state !== 'running') Ton.ctx.resume().catch(() => {});
   });
 
   /* ---------- Start ---------- */
@@ -1013,6 +1063,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     if (!['schaut', 'liest', 'zurueck'].includes(app.zustand) || app.pausiert) return;
     const diff = Kamera.differenz();
     app.letzterDiff = diff;
+    if (Kamera.helligkeit < 4) {
+      if (!Kamera.dunkelSeit) Kamera.dunkelSeit = Date.now();
+      if (Date.now() - Kamera.dunkelSeit > 2000) { kameraPruefen(); return; }
+    } else {
+      Kamera.dunkelSeit = 0;
+    }
+    if (!Kamera.laeuft()) { kameraPruefen(); return; }
     if (app.elternOffen) el.diffWert.textContent = diff.toFixed(1);
     const ergebnis = erkenner.schritt(diff, performance.now());
 
@@ -1221,7 +1278,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   el.nochmal.addEventListener('click', () => {
     Ton.freischalten();
-    if (!app.seite) { blase('📖 ?'); return; }
+    if (!app.seite) {
+      blase('📖 ?');
+      Vorleser.stimme.sprich('Ich habe noch keine Seite gelesen. Halte mich über das Buch.');
+      return;
+    }
     if (app.pausiert) {
       app.pausiert = false;
       el.pause.classList.remove('pausiert');
@@ -1239,10 +1300,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     el.ecke.classList.add('drueckt');
     druckTimer = setTimeout(() => {
       el.ecke.classList.remove('drueckt');
+      // Mal- oder Geteilt-Aufgabe (für Vorschulkinder zu schwer, für Eltern leicht)
       const a = 3 + Math.floor(Math.random() * 7);
       const b = 3 + Math.floor(Math.random() * 7);
-      loesung = a + b;
-      el.aufgabe.textContent = `${a} + ${b} = ?`;
+      if (Math.random() < 0.5) {
+        loesung = a * b;
+        el.aufgabe.textContent = `${a} × ${b} = ?`;
+      } else {
+        loesung = a;
+        el.aufgabe.textContent = `${a * b} : ${b} = ?`;
+      }
       el.antwort.value = '';
       el.tor.hidden = false;
       el.antwort.focus();
