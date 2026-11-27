@@ -442,7 +442,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
      Einstellungen (localStorage, mit Absicherung für private Fenster)
      ------------------------------------------------------------------- */
   const Einstellungen = {
-    standard: { eigeneStimme: null, tempo: 0.9, stimme: 'oma', empfindlichkeit: 5, vorschau: true, diagnose: true, leser: 'ki-haiku' },
+    standard: { eigeneStimme: null, tempo: 0.9, stimme: 'oma', empfindlichkeit: 5, vorschau: true, diagnose: true, leser: 'ki-haiku', buchart: 'auto' },
     laden() {
       try {
         const e = { ...this.standard, ...JSON.parse(localStorage.getItem('vorlese-einstellungen') || '{}') };
@@ -1229,12 +1229,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const bild = c.toDataURL('image/jpeg', 0.85).split(',')[1];
       c.width = c.height = 0;
       const abbruch = new AbortController();
-      const zeit = setTimeout(() => abbruch.abort(), 40000);
+      const zeit = setTimeout(() => abbruch.abort(), 60000);   // Comic mit Opus kann 15–25 s dauern
       try {
         const antwort = await fetch(KI_DIENST, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ bild, modell, figuren }),
+          body: JSON.stringify({ bild, modell, figuren, buchart: einstellungen.buchart }),
           signal: abbruch.signal,
         });
         const daten = await antwort.json().catch(() => ({}));
@@ -1294,7 +1294,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     tempo: $('tempo'), tempoWert: $('tempoWert'), stimmeWahl: $('stimmeWahl'), stimmeTesten: $('stimmeTesten'),
     empf: $('empfindlichkeit'), empfWert: $('empfWert'), diffWert: $('diffWert'), schwelleWert: $('schwelleWert'),
     vorschau: $('vorschau'), seitenZahl: $('seitenZahl'), monatName: $('monatName'), cacheZahl: $('cacheZahl'),
-    cacheLeeren: $('cacheLeeren'), diagnoseWahl: $('diagnoseWahl'), leserWahl: $('leserWahl'), testbild: $('testbild'), letzterText: $('letzterText'), elternZu: $('elternZu'),
+    cacheLeeren: $('cacheLeeren'), diagnoseWahl: $('diagnoseWahl'), leserWahl: $('leserWahl'), buchartWahl: $('buchartWahl'), testbild: $('testbild'), letzterText: $('letzterText'), elternZu: $('elternZu'),
   };
 
   const einstellungen = Einstellungen.laden();
@@ -1552,6 +1552,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     if (!imHintergrund) setzeZustand('denkt');
     const t0 = performance.now();
     let text = '', texte = null, vortraege = null, quelle = '', fp = null;
+    let leerGrund = '';   // 'bild' = Seite ohne Text, 'unscharf' = KI kann nichts erkennen, 'netz' = KI nicht erreichbar
     try {
       if (einstellungen.leser !== 'offline') {
         // KI-Modus: erst schauen, ob wir das Bild schon kennen (kostet nichts), sonst KI fragen
@@ -1573,13 +1574,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               quelle = KiLeser.info + `, Lage gelernt: ${d}°`;
             } else {
               // Danach: Foto selbst gerade drehen, dann liest das gewählte Modell (Standard Haiku) schnell und günstig
-              const modell = einstellungen.leser === 'ki-opus' || app.comicModus ? 'opus' : 'haiku';
+              const modell = einstellungen.leser === 'ki-opus' || app.comicModus || einstellungen.buchart === 'comic' ? 'opus' : 'haiku';
               const bild = app.kiDrehung ? Texterkennung.drehen(canvas, app.kiDrehung) : canvas;
               antwort = await KiLeser.lesen(bild, modell, app.figuren);
               if (bild !== canvas) bild.width = bild.height = 0;
               quelle = KiLeser.info + (app.kiDrehung ? `, gedreht ${app.kiDrehung}°` : '');
             }
-            if ((antwort.seiten || []).some(x => x.art === 'comic')) app.comicModus = true;   // ab jetzt direkt Opus
+            if (einstellungen.buchart === 'bilderbuch') antwort.seiten.forEach(x => { if (x.art === 'comic') x.art = 'text'; });
+            if (einstellungen.buchart === 'comic') { antwort.stil = 'action'; antwort.seiten.forEach(x => { if (x.art === 'text') x.art = 'comic'; }); }
+            if (einstellungen.buchart !== 'bilderbuch' && (antwort.seiten || []).some(x => x.art === 'comic')) app.comicModus = true;   // ab jetzt direkt Opus
+            if (!Logik.kiTexte(antwort).length) leerGrund = (antwort.seiten || []).some(x => x.art === 'bild') ? 'bild' : 'unscharf';
+            if (antwort.hinweis) app.fehler = 'KI-Hinweis: ' + antwort.hinweis;
             app.figuren = Logik.figurenAngleichen(antwort, app.figuren);
             const seitenKi = Logik.kiSeiten(antwort, app.erzaehlerVariante);
             texte = seitenKi.map(x => x.text);
@@ -1587,6 +1592,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             Aufnahmen.merken(fp, texte, vortraege);
           } catch (e) {
             app.fehler = 'KI: ' + (e && e.message || e) + ' → Offline-Texterkennung';
+            leerGrund = 'netz';
             texte = null;
           }
         }
@@ -1636,7 +1642,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (vorher === 'zurueck') return setzeZustand('zurueck');
         if (app.seite && !app.fertig) return seiteLesen(app.position);
         el.maskottchen.classList.add('hinweis');
-        await sag('Blätter weiter!', 'Blätter weiter! 📖');
+        if (leerGrund === 'netz') {
+          await sag('Hoppla, ich komme gerade nicht ins Internet. Ich versuche es gleich nochmal.', '📶 ?');
+        } else if (leerGrund === 'unscharf') {
+          await sag('Ich kann die Seite nicht gut sehen. Halte mich bitte ruhig über das Buch.', '👀 ?');
+        } else {
+          await sag('Hier gibt es nur Bilder. Blätter weiter!', 'Blätter weiter! 📖');
+        }
         return weiterSchauen();
 
       case 'gleicheSeite':
@@ -1833,6 +1845,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     el.vorschau.checked = einstellungen.vorschau;
     el.diagnoseWahl.checked = einstellungen.diagnose;
     el.leserWahl.value = einstellungen.leser;
+    el.buchartWahl.value = einstellungen.buchart;
     stimmeUIAktualisieren();
     omaKontingentZeigen();
     stimmenListeFuellen();
@@ -1894,6 +1907,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   vorschauAnwenden();
   el.diagnoseWahl.addEventListener('change', () => { einstellungen.diagnose = el.diagnoseWahl.checked; speichern(); });
   el.leserWahl.addEventListener('change', () => { einstellungen.leser = el.leserWahl.value; einstellungen.leserGewaehlt = true; speichern(); });
+  el.buchartWahl.addEventListener('change', () => {
+    einstellungen.buchart = el.buchartWahl.value;
+    app.comicModus = einstellungen.buchart === 'comic';
+    speichern();
+  });
 
   // "Cache leeren" mit zweitem Tipp zur Bestätigung (keine Browser-Dialoge)
   let leerenBestaetigen = false;
