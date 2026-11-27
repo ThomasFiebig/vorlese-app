@@ -323,33 +323,63 @@ const Logik = (() => {
   /** KI-Antwort → pro Buchseite { text (Wortlaut), vortrag (mit Regie-Anweisungen, Absätze durch Leerzeile) }. */
   function kiSeiten(antwort) {
     const satz = (t) => { t = t.trim(); return /[.!?…"“”»«']$/.test(t) ? t : t + '.'; };
-    return ((antwort && antwort.seiten) || [])
+    const seiten = (antwort && antwort.seiten) || [];
+    // Eigene Figurenstimmen nur im Comic – im Bilderbuch liest die Erzählerin alles
+    const comic = seiten.some(s => s.art === 'comic');
+    const erzaehler = antwort && antwort.stil === 'action' ? 'action-erzaehler' : 'oma';
+    const rolle = (a) => (!comic || !a.stimme || a.stimme === 'erzaehler') ? erzaehler : a.stimme;
+    return seiten
       .map(s => {
         const ab = (s.abschnitte || []).filter(a => (a.text || '').trim());
         return {
           text: ab.map(a => satz(a.text)).join(' '),
-          vortrag: ab.map(a => satz(a.vortrag && a.vortrag.trim() ? a.vortrag : a.text)).join('\n\n'),
+          // jeder Absatz beginnt mit {{rolle}} → die KI-Stimme wählt danach die Sprecherstimme
+          vortrag: ab.map(a => `{{${rolle(a)}}} ` + satz(a.vortrag && a.vortrag.trim() ? a.vortrag : a.text)).join('\n\n'),
         };
       })
       .filter(s => s.text.trim());
   }
 
+  /**
+   * Figuren eines Buchs behalten ihre Stimme: bekannte Zuordnungen übernehmen, neue merken.
+   * Verändert die KI-Antwort und gibt die ergänzte Figurenliste zurück.
+   */
+  function figurenAngleichen(antwort, figuren = {}) {
+    const neu = { ...figuren };
+    for (const s of (antwort && antwort.seiten) || []) {
+      for (const a of s.abschnitte || []) {
+        const name = (a.sprecher || '').trim();
+        if (!name || !a.stimme || a.stimme === 'erzaehler') continue;
+        if (neu[name]) a.stimme = neu[name]; else neu[name] = a.stimme;
+      }
+    }
+    return neu;
+  }
+
+  /** Absatz "{{rolle}} Text" → { rolle, text } */
+  function rolleAus(absatz) {
+    const m = /^\{\{([a-z-]+)\}\}\s*/.exec(absatz || '');
+    return m ? { rolle: m[1], text: absatz.slice(m[0].length) } : { rolle: '', text: absatz || '' };
+  }
+
   /** Regie-Anweisungen wie [whispers] entfernen (für Stimmen, die sie nicht verstehen). */
   function ohneRegie(text) {
-    return (text || '').replace(/\[[^\]]{1,60}\]\s*/g, '').replace(/\s{2,}/g, ' ').trim();
+    return (text || '').replace(/\{\{[a-z-]+\}\}\s*/g, '').replace(/\[[^\]]{1,60}\]\s*/g, '').replace(/\s{2,}/g, ' ').trim();
   }
 
   /** Für KI-Stimmen: absatzweise Stücke (bessere Betonung als Satz für Satz), höchstens maxLaenge. */
   function absatzStuecke(text, maxLaenge = 900) {
     const stuecke = [];
-    for (const absatz of (text || '').split(/\n{2,}/).map(a => a.trim()).filter(Boolean)) {
-      if (absatz.length <= maxLaenge) { stuecke.push(absatz); continue; }
+    for (const roh of (text || '').split(/\n{2,}/).map(a => a.trim()).filter(Boolean)) {
+      if (roh.length <= maxLaenge) { stuecke.push(roh); continue; }
+      const { rolle, text: absatz } = rolleAus(roh);
+      const vorsatz = rolle ? `{{${rolle}}} ` : '';
       let aktuell = '';
       for (const satz of inStueckeTeilen(absatz, maxLaenge)) {
-        if ((aktuell + ' ' + satz).trim().length > maxLaenge && aktuell) { stuecke.push(aktuell); aktuell = satz; }
+        if ((aktuell + ' ' + satz).trim().length > maxLaenge && aktuell) { stuecke.push(vorsatz + aktuell); aktuell = satz; }
         else aktuell = (aktuell + ' ' + satz).trim();
       }
-      if (aktuell) stuecke.push(aktuell);
+      if (aktuell) stuecke.push(vorsatz + aktuell);
     }
     return stuecke;
   }
@@ -389,7 +419,7 @@ const Logik = (() => {
     zuGrau, bildDifferenz, schwellenAusEmpfindlichkeit, UmblaetterErkenner,
     textAufbereiten, hatGenugText, normalisieren, hashText, aehnlichkeit,
     inStueckeTeilen, monatsSchluessel, ABO_GRENZEN, schaerfe, seitenEntscheidung,
-    fingerabdruck, hamming, kiTexte, kiSeiten, ohneRegie, absatzStuecke, kiEntscheidung,
+    fingerabdruck, hamming, kiTexte, kiSeiten, figurenAngleichen, rolleAus, ohneRegie, absatzStuecke, kiEntscheidung,
   };
 })();
 
@@ -863,8 +893,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     laden() { return Promise.resolve(); }
     async erzeugeAudio() { return null; }
 
-    async holen(text, vorher, nachher) {
-      const kennung = this.art === 'oma' ? 'oma' : this.daten.stimme;
+    async holen(stueck, vorher, nachher) {
+      const { rolle, text } = Logik.rolleAus(stueck);
+      const kennung = this.art === 'oma' ? `oma:${rolle || 'oma'}` : this.daten.stimme;
       const k = `${kennung}|${text}`;
       const eintrag = await AudioSpeicher.holen(k);
       let blob = eintrag && eintrag.blob;
@@ -872,7 +903,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const r = await fetch(`${KI_BASIS}/sprechen`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...(this.daten || {}), art: this.art, geraet: geraeteKennung(), text, vorher, nachher }),
+          body: JSON.stringify({ ...(this.daten || {}), art: this.art, rolle, geraet: geraeteKennung(), text, vorher, nachher }),
         });
         if (!r.ok) {
           const j = await r.json().catch(() => ({}));
@@ -906,16 +937,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (!stuecke.length) return true;
       const start = Math.min(ab, stuecke.length - 1);
       const holeStueck = (i) => this.holen(stuecke[i], Logik.ohneRegie(stuecke[i - 1] || ''), Logik.ohneRegie(stuecke[i + 1] || ''));
+      // Eigene Stimme: Rollen-Markierungen ignorieren (eine Stimme für alles)
       let i = start;
       try {
-        // Absatz i abspielen, währenddessen Absatz i+1 holen
-        let naechstes = holeStueck(start);
+        // Absatz i abspielen, währenddessen die nächsten drei holen (Comics: viele kurze Sprechblasen)
+        const vorrat = new Map();
+        const sichern = (j) => {
+          if (j < stuecke.length && !vorrat.has(j)) { const p = holeStueck(j); p.catch(() => {}); vorrat.set(j, p); }
+        };
         for (; i < stuecke.length; i++) {
-          const puffer = await naechstes;
+          for (let j = i; j <= i + 3; j++) sichern(j);
+          const puffer = await vorrat.get(i);
+          vorrat.delete(i);
           if (nummer !== this.laufNummer) return false;
           melden(i);
-          naechstes = i + 1 < stuecke.length ? holeStueck(i + 1) : null;
-          if (naechstes) naechstes.catch(() => {});
           await this.abspielen(puffer, nummer);
           if (nummer !== this.laufNummer) return false;
         }
@@ -1180,7 +1215,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const KI_DIENST = 'https://vorlese-ki.news-3dbe51.workers.dev/lesen';
   const KiLeser = {
     info: '',
-    async lesen(canvas, modell) {
+    async lesen(canvas, modell, figuren = {}) {
       // auf 1600 px verkleinern (Claude rechnet ohnehin nicht mit mehr), als JPEG senden
       const m = Math.min(1, 1600 / Math.max(canvas.width, canvas.height));
       const c = document.createElement('canvas');
@@ -1195,7 +1230,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const antwort = await fetch(KI_DIENST, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ bild, modell }),
+          body: JSON.stringify({ bild, modell, figuren }),
           signal: abbruch.signal,
         });
         const daten = await antwort.json().catch(() => ({}));
@@ -1276,6 +1311,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     seiteTexte: [],        // alle Texte auf diesem Bild
     gelesen: [],           // zuletzt gelesene Seitentexte (für Doppelseiten)
     kiDrehung: null,       // so weit wird das Kamerabild vor dem Senden gedreht (null = noch nicht gelernt)
+    figuren: {},           // Figur → Stimmrolle (bleibt fürs ganze Buch gleich)
+    comicModus: false,     // Comic erkannt → direkt mit Opus lesen
     position: 0,           // aktueller Satz dieser Seite
     fertig: true,          // Seite zu Ende gelesen?
     pruefen: false,        // Texterkennung läuft gerade
@@ -1525,18 +1562,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             if (app.kiDrehung === null) {
               // Erste Seite: Opus erkennt zuverlässig, wie herum das Handy über dem Buch liegt,
               // und liest auch gedrehte Fotos in richtiger Reihenfolge. Haiku verwechselt das.
-              antwort = await KiLeser.lesen(canvas, 'opus');
+              antwort = await KiLeser.lesen(canvas, 'opus', app.figuren);
               const d = Number(antwort.drehung || 0);
               if (Logik.kiTexte(antwort).length) app.kiDrehung = d;   // nur lernen, wenn wirklich Text da war
               quelle = KiLeser.info + `, Lage gelernt: ${d}°`;
             } else {
               // Danach: Foto selbst gerade drehen, dann liest das gewählte Modell (Standard Haiku) schnell und günstig
-              const modell = einstellungen.leser === 'ki-opus' ? 'opus' : 'haiku';
+              const modell = einstellungen.leser === 'ki-opus' || app.comicModus ? 'opus' : 'haiku';
               const bild = app.kiDrehung ? Texterkennung.drehen(canvas, app.kiDrehung) : canvas;
-              antwort = await KiLeser.lesen(bild, modell);
+              antwort = await KiLeser.lesen(bild, modell, app.figuren);
               if (bild !== canvas) bild.width = bild.height = 0;
               quelle = KiLeser.info + (app.kiDrehung ? `, gedreht ${app.kiDrehung}°` : '');
             }
+            if ((antwort.seiten || []).some(x => x.art === 'comic')) app.comicModus = true;   // ab jetzt direkt Opus
+            app.figuren = Logik.figurenAngleichen(antwort, app.figuren);
             const seitenKi = Logik.kiSeiten(antwort);
             texte = seitenKi.map(x => x.text);
             vortraege = seitenKi.map(x => x.vortrag);

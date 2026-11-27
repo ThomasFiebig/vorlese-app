@@ -210,13 +210,36 @@ test('Vortragsfassung: Seiten, Regie entfernen, Absatz-Stücke', () => {
     { sprecher: 'Bär', text: '»Hallo!«, brummt der Bär.', vortrag: '[in a deep, grumbly voice] »Hallo!«, brummt der Bär.' },
   ] }] });
   assert.strictEqual(s[0].text, 'Es war einmal ein Igel. »Hallo!«, brummt der Bär.');
-  assert.strictEqual(s[0].vortrag, '[softly] Es war einmal ein Igel…\n\n[in a deep, grumbly voice] »Hallo!«, brummt der Bär.');
+  // Bilderbuch: alles liest die Erzählerin (Oma), auch wörtliche Rede
+  assert.strictEqual(s[0].vortrag, '{{oma}} [softly] Es war einmal ein Igel…\n\n{{oma}} [in a deep, grumbly voice] »Hallo!«, brummt der Bär.');
   assert.strictEqual(L.ohneRegie(s[0].vortrag), 'Es war einmal ein Igel… »Hallo!«, brummt der Bär.');
   assert.deepStrictEqual(L.absatzStuecke('A eins.\n\nB zwei.'), ['A eins.', 'B zwei.']);
   const lang = L.absatzStuecke(('Ein Satz hier. ').repeat(120), 300);
   assert.ok(lang.length > 1 && lang.every(x => x.length <= 300));
   // ältere KI-Antwort ohne Vortrag → Wortlaut als Vortrag
-  assert.strictEqual(L.kiSeiten({ seiten: [{ abschnitte: [{ text: 'Hallo' }] }] })[0].vortrag, 'Hallo.');
+  assert.strictEqual(L.kiSeiten({ seiten: [{ abschnitte: [{ text: 'Hallo' }] }] })[0].vortrag, '{{oma}} Hallo.');
+  assert.deepStrictEqual(L.rolleAus('{{boesewicht}} Harhar!'), { rolle: 'boesewicht', text: 'Harhar!' });
+  assert.strictEqual(L.ohneRegie('{{oma}} [softly] Hallo'), 'Hallo');
+});
+
+test('Comic: Figurenstimmen, Action-Erzähler, gleiche Stimme fürs ganze Buch', () => {
+  const seite = (stimmeMoneysac) => ({ stil: 'action', seiten: [{ art: 'comic', abschnitte: [
+    { sprecher: '', stimme: 'erzaehler', text: 'KRATSCH', vortrag: '[loudly] KRATSCH' },
+    { sprecher: 'Dagobert', stimme: 'alter-grummel', text: 'Gut!', vortrag: '[grumpily] Gut!' },
+    { sprecher: 'Moneysac', stimme: stimmeMoneysac, text: 'Harhar!', vortrag: 'Harhar!' },
+  ] }] });
+  let figuren = {};
+  const a1 = seite('boesewicht');
+  figuren = L.figurenAngleichen(a1, figuren);
+  assert.deepStrictEqual(figuren, { Dagobert: 'alter-grummel', Moneysac: 'boesewicht' });
+  assert.strictEqual(L.kiSeiten(a1)[0].vortrag, '{{action-erzaehler}} [loudly] KRATSCH.\n\n{{alter-grummel}} [grumpily] Gut!\n\n{{boesewicht}} Harhar!');
+  // nächste Seite: KI ordnet Moneysac anders zu → bekannte Rolle bleibt
+  const a2 = seite('mann');
+  figuren = L.figurenAngleichen(a2, figuren);
+  assert.ok(L.kiSeiten(a2)[0].vortrag.includes('{{boesewicht}} Harhar!'));
+  // lange Absätze behalten beim Aufteilen ihre Rolle
+  const teile = L.absatzStuecke('{{butler}} ' + 'Ein langer Satz des Butlers. '.repeat(40), 300);
+  assert.ok(teile.length > 1 && teile.every(t => t.startsWith('{{butler}} ')));
 });
 
 test('Monatsschlüssel', () => {
