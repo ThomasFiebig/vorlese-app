@@ -243,18 +243,26 @@ button { font: inherit; border: 0; cursor: pointer; }
 #laden {
   position: absolute; left: 50%; bottom: -14%;
   transform: translateX(-50%);
-  width: min(70vw, 420px);
+  width: min(80vw, 440px);
   background: rgba(255,255,255,.9);
   border-radius: 16px; padding: 10px 14px;
   box-shadow: 0 6px 0 rgba(0,0,0,.08);
   text-align: center;
 }
 #laden[hidden] { display: none; }
-#laden .spur { height: 14px; border-radius: 7px; background: #e3e0ea; overflow: hidden; }
-#laden .spur i { display: block; height: 100%; width: 3%; border-radius: 7px; background: var(--gruen); transition: width .4s; }
+/* Kindgerechter Balken: dick, bunt gestreift, ein Bär läuft mit, am Ziel wartet ein Stern */
+#laden .spur { position: relative; height: 34px; border-radius: 17px; background: #ece8f3; margin: 6px 34px 6px 4px; }
+#laden .spur::after { content: '⭐'; position: absolute; right: -32px; top: 50%; transform: translateY(-50%); font-size: 28px; }
+#laden .spur i {
+  position: relative; display: block; height: 100%; width: 3%; border-radius: 17px; transition: width .4s;
+  background: repeating-linear-gradient(45deg, #7ed99b 0 14px, #5cc97f 14px 28px);
+  background-size: 40px 40px; animation: streifen 1s linear infinite;
+}
+#laden .spur i::after { content: '🐻'; position: absolute; right: -16px; top: 50%; transform: translateY(-50%); font-size: 30px; }
+@keyframes streifen { to { background-position: 40px 0; } }
 #laden .spur i.unbestimmt { width: 35% !important; animation: hinUndHer 1.2s ease-in-out infinite alternate; }
 @keyframes hinUndHer { from { margin-left: 0; } to { margin-left: 65%; } }
-#laden p { margin: 8px 0 0; font-size: 15px; font-weight: 700; color: #555; }
+#laden p { margin: 8px 0 0; font-size: 14px; font-weight: 700; color: #555; }
 
 /* ===== Eigene Stimme ===== */
 .stimmbox { border: 2px solid #e3e0ea; border-radius: 14px; padding: 4px 12px 10px; margin: 14px 0; }
