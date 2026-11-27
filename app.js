@@ -1319,7 +1319,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     gelesen: [],           // zuletzt gelesene Seitentexte (für Doppelseiten)
     kiDrehung: null,       // so weit wird das Kamerabild vor dem Senden gedreht (null = noch nicht gelernt)
     figuren: {},           // Figur → Stimmrolle (bleibt fürs ganze Buch gleich)
-    comicModus: false,     // Comic erkannt → direkt mit Opus lesen
+    comicModus: false,     // Comic erkannt → direkt mit dem Comic-Modell (Sonnet) lesen
     erzaehlerVariante: Math.floor(Math.random() * 3),   // Action-Erzähler wechselt von Buch zu Buch (pro Start)
     position: 0,           // aktueller Satz dieser Seite
     fertig: true,          // Seite zu Ende gelesen?
@@ -1393,7 +1393,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     dauer: (() => { try { return JSON.parse(localStorage.getItem('vorlese-ki-dauer')) || {}; } catch (e) { return {}; } })(),
     timer: null,
     start(modell) {
-      const erwartet = this.dauer[modell] || (modell === 'opus' ? 12000 : 6000);
+      const erwartet = this.dauer[modell] || (modell === 'opus' ? 12000 : modell === 'comic' ? 9000 : 6000);
       const t0 = Date.now();
       clearInterval(this.timer);
       const zeigen = () => {
@@ -1613,7 +1613,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               quelle = KiLeser.info + `, Lage gelernt: ${d}°`;
             } else {
               // Danach: Foto selbst gerade drehen, dann liest das gewählte Modell (Standard Haiku) schnell und günstig
-              const modell = einstellungen.leser === 'ki-opus' || app.comicModus || einstellungen.buchart === 'comic' ? 'opus' : 'haiku';
+              // Comics liest Sonnet ("comic"): ordnet Sprechblasen zuverlässig zu, halb so teuer und schneller als Opus
+              const modell = einstellungen.leser === 'ki-opus' ? 'opus' : (app.comicModus || einstellungen.buchart === 'comic' ? 'comic' : 'haiku');
               const bild = app.kiDrehung ? Texterkennung.drehen(canvas, app.kiDrehung) : canvas;
               if (!imHintergrund) LeseAnzeige.start(modell);
               const tk = Date.now();
@@ -1624,7 +1625,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             }
             if (einstellungen.buchart === 'bilderbuch') antwort.seiten.forEach(x => { if (x.art === 'comic') x.art = 'text'; });
             if (einstellungen.buchart === 'comic') { antwort.stil = 'action'; antwort.seiten.forEach(x => { if (x.art === 'text') x.art = 'comic'; }); }
-            if (einstellungen.buchart !== 'bilderbuch' && (antwort.seiten || []).some(x => x.art === 'comic')) app.comicModus = true;   // ab jetzt direkt Opus
+            if (einstellungen.buchart !== 'bilderbuch' && (antwort.seiten || []).some(x => x.art === 'comic')) app.comicModus = true;   // ab jetzt direkt das Comic-Modell (Sonnet)
             if (!Logik.kiTexte(antwort).length) leerGrund = (antwort.seiten || []).some(x => x.art === 'bild') ? 'bild' : 'unscharf';
             // Hinweis steht schon in „Letzter Blick“ – kein FEHLER. Ist die Seite angeschnitten, sagt der Bär es an.
             if (antwort.hinweis && /teilweise|angeschnitten|abgeschnitten|nicht (ganz|vollständig)|außerhalb/i.test(antwort.hinweis)) app.zuNah = true;

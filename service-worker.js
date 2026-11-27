@@ -2,7 +2,7 @@
 // Service Worker: speichert App-Dateien und Tesseract-Dateien zwischen,
 // damit die App nach dem ersten Laden auch ohne Internet startet.
 // Bei Änderungen an den App-Dateien die Versionsnummer erhöhen.
-const VERSION = 'vorlese-v30';
+const VERSION = 'vorlese-v31';
 const APP_DATEIEN = [
   './', './index.html', './style.css', './app.js', './manifest.json',
   './icons/icon-192.png', './icons/icon-512.png',
