@@ -111,6 +111,7 @@
       <li>Nach „Aufnehmen“ kurz 1 Sekunde still sein, dann sprechen, am Ende wieder 1 Sekunde still, dann „Fertig“.</li>
       <li>Versprecher? Einfach nochmal aufnehmen – die alte Aufnahme wird ersetzt.</li>
       <li>Ganz natürlich sprechen, so wie den Enkeln vorgelesen wird. Lieber lebendig als perfekt.</li>
+      <li>Nach jeder Aufnahme prüft die App die Qualität: 🟢 gut, 🟡 brauchbar, 🔴 bitte nochmal (Hintergrundgeräusch oder zu laut). Die erste Aufnahme zeigt sofort, ob der Raum passt.</li>
       <li>Der grüne Balken zeigt die Lautstärke: Er soll beim Sprechen etwa bis zur Hälfte gehen. Wird er rot, ist es zu laut oder zu nah.</li>
       <li>Die erste Aufnahme ist die Einverständniserklärung – bitte nicht überspringen.</li>
     </ol>
@@ -266,6 +267,27 @@ function angleichen(kanal) {
   for (let i = 0; i < kanal.length; i++) neu[i] = kanal[i] * faktor;
   return { kanal: neu, spitze, faktor };
 }
+/* Qualitäts-Check direkt nach der Aufnahme (ohne Rechner bei der Sprecherin):
+   Stille-Anteile (leiseste 10 %) = Hintergrundgeräusch, laute Anteile (lauteste 10 %) = Stimme.
+   Abstand in Dezibel: > 35 gut, 25–35 brauchbar, < 25 zu viel Hintergrundgeräusch. */
+function qualitaet(kanal, rate) {
+  const fenster = Math.round(rate * 0.05), pegel = [];
+  for (let i = 0; i + fenster <= kanal.length; i += fenster) {
+    let q = 0; for (let j = i; j < i + fenster; j++) q += kanal[j] * kanal[j];
+    pegel.push(Math.sqrt(q / fenster) + 1e-9);
+  }
+  let uebersteuert = 0; for (const x of kanal) if (Math.abs(x) > 0.985) uebersteuert++;
+  const sortiert = [...pegel].sort((a, b) => a - b);
+  const rauschen = sortiert[Math.floor(sortiert.length * 0.1)], stimme = sortiert[Math.floor(sortiert.length * 0.9)];
+  const abstand = 20 * Math.log10(stimme / rauschen);
+  if (uebersteuert > rate * 0.002) return { note: 'schlecht', abstand, text: 'Übersteuert (zu laut/zu nah) – bitte etwas weiter weg und nochmal aufnehmen.' };
+  if (abstand < 25) return { note: 'schlecht', abstand, text: 'Zu viel Hintergrundgeräusch – ist etwas an (Kühlschrank, Radio, Fenster)? Bitte nochmal aufnehmen.' };
+  if (abstand < 35) return { note: 'ok', abstand, text: 'Brauchbar, aber etwas Hintergrundgeräusch. Wenn möglich Geräuschquelle ausschalten.' };
+  return { note: 'gut', abstand, text: 'Qualität gut.' };
+}
+const NOTEN = (() => { try { return JSON.parse(localStorage.getItem('oma-noten')) || {}; } catch (e) { return {}; } })();
+function noteMerken(nr, q) { NOTEN[nr] = q.note; try { localStorage.setItem('oma-noten', JSON.stringify(NOTEN)); } catch (e) { /* egal */ } }
+
 // Ältere Aufnahmen (vor der Anpassung) beim Abspielen/Sichern nachträglich angleichen
 async function lauterMachen(nr, blob) {
   const roh = new Uint8Array(await blob.arrayBuffer());
@@ -321,7 +343,8 @@ function zeigen() {
   $('balken').style.width = (100 * fertig.size / SKRIPT.length) + '%';
   $('zurueck').disabled = nr === 0; $('weiter').disabled = nr === SKRIPT.length - 1;
   $('anhoeren').disabled = $('loeschen').disabled = !fertig.has(nr);
-  $('status').innerHTML = fertig.has(nr) ? '<span class="ok">✓ Aufgenommen</span> – nochmal aufnehmen ersetzt sie.' : '';
+  const zeichen = { gut: ' 🟢 gut', ok: ' 🟡 brauchbar', schlecht: ' 🔴 bitte nochmal' }[NOTEN[nr]] || '';
+  $('status').innerHTML = fertig.has(nr) ? `<span class="ok">✓ Aufgenommen${zeichen}</span> – nochmal aufnehmen ersetzt sie.` : '';
   [...$('liste').children].forEach((el, i) => { el.classList.toggle('fertig', fertig.has(i)); el.style.fontWeight = i === nr ? '700' : ''; });
   try { localStorage.setItem('oma-nr', nr); } catch (e) { /* egal */ }
 }
@@ -378,14 +401,17 @@ async function aufnahmeUmschalten() {
     try {
       const audio = await ctx.decodeAudioData(await roh.arrayBuffer());
       if (audio.duration < 0.8) { $('hinweis').textContent = 'Das war zu kurz – bitte nochmal.'; return; }
+      const q = qualitaet(audio.getChannelData(0), audio.sampleRate);
       const a = angleichen(audio.getChannelData(0));
       await speichern(nr, wav(a.kanal, audio.sampleRate));
       if (a.spitze < 0.05) $('hinweis').dataset.leise = '1'; else delete $('hinweis').dataset.leise;
       fertig.add(nr);
-      $('hinweis').textContent = $('hinweis').dataset.leise
-        ? `Gespeichert (${audio.duration.toFixed(1)} s) – aber sehr leise aufgenommen. Bitte etwas näher ans Handy (ca. 20 cm) oder lauter sprechen.`
-        : `Gespeichert (${audio.duration.toFixed(1)} s). Anhören oder weiter zum nächsten Text.`;
+      noteMerken(nr, q);
       zeigen();
+      const zeichen = { gut: '🟢', ok: '🟡', schlecht: '🔴' }[q.note];
+      $('hinweis').textContent = $('hinweis').dataset.leise
+        ? `${zeichen} Gespeichert (${audio.duration.toFixed(1)} s) – aber sehr leise aufgenommen. Bitte etwas näher ans Gerät (ca. 20 cm) oder lauter sprechen.`
+        : `${zeichen} Gespeichert (${audio.duration.toFixed(1)} s). ${q.text}${q.note === 'gut' ? ' Anhören oder weiter.' : ''}`;
     } catch (e) { $('hinweis').textContent = 'Speichern fehlgeschlagen: ' + e.message; }
   };
   rekorder.start();
@@ -408,7 +434,7 @@ $('anhoeren').onclick = async () => {
   spieler.onended = () => { $('hinweis').textContent = 'Passt es? Dann weiter zum nächsten Text.'; };
   spieler.play().catch(e => { $('hinweis').textContent = 'Abspielen klappt nicht: ' + e.message; });
 };
-$('loeschen').onclick = async () => { await entfernen(nr); fertig.delete(nr); zeigen(); $('hinweis').textContent = 'Aufnahme gelöscht.'; };
+$('loeschen').onclick = async () => { await entfernen(nr); fertig.delete(nr); delete NOTEN[nr]; zeigen(); $('hinweis').textContent = 'Aufnahme gelöscht.'; };
 $('drucken').onclick = () => window.print();
 // Schriftgröße für die Sprecherin (wird auf dem Gerät gemerkt)
 let gross = 1;
