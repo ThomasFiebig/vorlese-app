@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f6efe3">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Oma-Aufnahme</title>
+<style>
+  :root {
+    --bg: #f6efe3; --karte: #fffaf2; --text: #2b2420; --leise: #7a6c60; --rand: #e4d6c3;
+    --rot: #d64545; --gruen: #3f9a5a; --blau: #3d6fb6; --gold: #c99a2e;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 17px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  body { padding: env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 16px); max-width: 720px; margin: 0 auto; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 12px 0 8px; gap: 8px; }
+  h1 { font-size: 20px; margin: 0; }
+  .fortschritt { font-size: 14px; color: var(--leise); }
+  .balken { height: 6px; background: var(--rand); border-radius: 3px; overflow: hidden; margin-bottom: 12px; }
+  .balken > div { height: 100%; background: var(--gruen); width: 0; transition: width .3s; }
+  .karte { background: var(--karte); border: 1px solid var(--rand); border-radius: 18px; padding: 18px; box-shadow: 0 2px 10px rgba(0,0,0,.05); }
+  .stimmung { display: inline-block; font-size: 14px; font-weight: 600; padding: 4px 10px; border-radius: 99px; color: #fff; margin-bottom: 6px; }
+  .regie { color: var(--leise); font-size: 15px; margin: 4px 0 12px; font-style: italic; }
+  .text { font-size: 26px; line-height: 1.4; font-family: Georgia, "Times New Roman", serif; white-space: pre-wrap; }
+  .text.lang { font-size: 21px; }
+  .knoepfe { display: grid; grid-template-columns: 1fr 1.6fr 1fr; gap: 10px; margin-top: 16px; align-items: center; }
+  button { font: inherit; border: none; border-radius: 14px; padding: 14px 10px; cursor: pointer; background: #ebe1d3; color: var(--text); }
+  button:disabled { opacity: .4; }
+  .aufnahme { background: var(--rot); color: #fff; font-weight: 700; font-size: 19px; padding: 20px 10px; }
+  .aufnahme.laeuft { animation: puls 1.2s infinite; }
+  @keyframes puls { 50% { opacity: .7; } }
+  .klein { font-size: 15px; padding: 10px; }
+  .pegel { height: 10px; background: var(--rand); border-radius: 5px; overflow: hidden; margin-top: 14px; }
+  .pegel > div { height: 100%; width: 0; background: var(--gruen); transition: width .05s; }
+  .hinweis { font-size: 14px; color: var(--leise); min-height: 20px; margin-top: 6px; }
+  .zeile { display: flex; gap: 10px; margin-top: 12px; }
+  .zeile button { flex: 1; }
+  .status { font-size: 14px; margin-top: 8px; }
+  .ok { color: var(--gruen); font-weight: 600; }
+  details { margin-top: 18px; }
+  summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+  .liste { max-height: 50vh; overflow: auto; border: 1px solid var(--rand); border-radius: 12px; background: var(--karte); }
+  .liste div { padding: 8px 12px; border-bottom: 1px solid var(--rand); font-size: 14px; display: flex; gap: 8px; cursor: pointer; }
+  .liste div.fertig::before { content: "✓"; color: var(--gruen); font-weight: 700; }
+  .liste div:not(.fertig)::before { content: "○"; color: var(--leise); }
+  .anleitung { font-size: 15px; }
+  .anleitung li { margin-bottom: 4px; }
+  input[type=text] { font: inherit; padding: 10px; border-radius: 10px; border: 1px solid var(--rand); width: 100%; background: #fff; }
+  @media print { header, .balken, .knoepfe, .pegel, .zeile, details, .hinweis, .status, #aufnahmeBereich { display: none !important; } #druck { display: block !important; } }
+  #druck { display: none; }
+  #druck h2 { font-size: 16px; margin: 18px 0 4px; }
+  #druck p { margin: 0 0 8px; font-family: Georgia, serif; font-size: 15px; }
+  #druck .nr { color: #888; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>👵 Oma-Aufnahme</h1>
+  <span class="fortschritt" id="fortschritt">0 / 0</span>
+</header>
+<div class="balken"><div id="balken"></div></div>
+
+<div id="aufnahmeBereich">
+  <div class="karte">
+    <span class="stimmung" id="stimmung">ruhig</span>
+    <div class="regie" id="regie"></div>
+    <div class="text" id="text"></div>
+    <div class="pegel"><div id="pegel"></div></div>
+    <div class="hinweis" id="hinweis">Tippe auf „Aufnehmen“, sprich den Text, tippe dann auf „Fertig“.</div>
+    <div class="knoepfe">
+      <button id="zurueck" class="klein">◀ Zurück</button>
+      <button id="aufnehmen" class="aufnahme">● Aufnehmen</button>
+      <button id="weiter" class="klein">Weiter ▶</button>
+    </div>
+    <div class="zeile">
+      <button id="anhoeren" class="klein" disabled>▶ Anhören</button>
+      <button id="loeschen" class="klein" disabled>✕ Löschen</button>
+    </div>
+    <div class="status" id="status"></div>
+  </div>
+
+  <details>
+    <summary>📋 Alle Texte (antippen zum Springen)</summary>
+    <div class="liste" id="liste"></div>
+  </details>
+
+  <details>
+    <summary>📦 Fertig? Aufnahmen sichern</summary>
+    <div class="anleitung">
+      <p>Alle Aufnahmen bleiben nur auf diesem Gerät, bis du sie hier sicherst. Es wird nichts ins Internet hochgeladen.</p>
+      <p><label>Kürzel der Sprecherin für die Dateinamen (z. B. „oma1“):<br><input type="text" id="kuerzel" value="oma1" maxlength="20"></label></p>
+      <div class="zeile"><button id="exportieren">📦 Alle als ZIP sichern</button></div>
+      <div class="status" id="exportStatus"></div>
+    </div>
+  </details>
+
+  <details>
+    <summary>💡 So klappt die Aufnahme</summary>
+    <ol class="anleitung">
+      <li>Ruhiger Raum mit Teppich, Vorhängen oder Sofa (kein Bad, keine Küche). Fenster zu, Kühlschrank und Uhr möglichst weit weg.</li>
+      <li>Handy in den <b>Flugmodus</b>, Ton auf laut. Handy auf einen Stapel Bücher legen, Mikrofon (unten am Handy) zeigt zum Mund, <b>ca. 25–30 cm Abstand</b>. Abstand immer gleich lassen.</li>
+      <li>Glas Wasser bereitstellen, nach ca. 15 Minuten Pause machen.</li>
+      <li>Nach „Aufnehmen“ kurz 1 Sekunde still sein, dann sprechen, am Ende wieder 1 Sekunde still, dann „Fertig“.</li>
+      <li>Versprecher? Einfach nochmal aufnehmen – die alte Aufnahme wird ersetzt.</li>
+      <li>Ganz natürlich sprechen, so wie den Enkeln vorgelesen wird. Lieber lebendig als perfekt.</li>
+      <li>Der grüne Balken zeigt die Lautstärke: Er soll beim Sprechen etwa bis zur Hälfte gehen. Wird er rot, ist es zu laut oder zu nah.</li>
+      <li>Die erste Aufnahme ist die Einverständniserklärung – bitte nicht überspringen.</li>
+    </ol>
+    <div class="zeile"><button id="drucken">🖨 Skript drucken</button></div>
+  </details>
+</div>
+
+<div id="druck"></div>
+
+<script>
+'use strict';
+/* ---------------- Skript ----------------
+   Alle Texte sind eigens für diese Aufnahme geschrieben (keine Buchzitate).
+   Stimmungen entsprechen den Regie-Anweisungen der Vorlese-App. */
+const FARBEN = {
+  einverstaendnis: '#6b5b95', ruhig: '#3d6fb6', gutenacht: '#5a4a8a', froehlich: '#c99a2e', spannend: '#2f4f4f',
+  fluestern: '#555', aufgeregt: '#d9772b', traurig: '#6a7f9a', fragen: '#3f9a5a', brummbaer: '#7a4a2a',
+  maeuschen: '#c45a8a', hexe: '#5a7a2a', riese: '#8a3a3a', laute: '#b5832a', geschichte: '#2b6b6b',
+};
+const SKRIPT = [
+  // A – Einverständnis (Nachweis)
+  ['einverstaendnis', 'Ganz normal sprechen. Vorher Namen und Datum einsetzen.',
+   'Ich heiße … . Heute ist der … . Ich bin damit einverstanden, dass meine Stimme aufgenommen wird und daraus eine künstliche Vorlesestimme für die Vorlese-App entsteht.'],
+
+  // B – Ruhig erzählen (Grundstimme, alle Laute des Deutschen)
+  ['ruhig', 'Ruhig und freundlich erzählen, wie am Anfang einer Geschichte.', 'Es war einmal ein kleines Dorf am Rande eines großen, grünen Waldes.'],
+  ['ruhig', 'Ruhig erzählen.', 'Jeden Morgen krähte der Hahn auf dem Zaun, und die Sonne kletterte langsam über die Hügel.'],
+  ['ruhig', 'Ruhig erzählen.', 'Im Garten wuchsen dicke Kürbisse, süße Erdbeeren und ein Apfelbaum mit knorrigen Ästen.'],
+  ['ruhig', 'Ruhig erzählen.', 'Die Katze Mimi lag faul auf der Fensterbank und blinzelte in das warme Licht.'],
+  ['ruhig', 'Ruhig erzählen.', 'Opa Jakob reparierte gerade das Fahrrad, während die Hühner neugierig zuschauten.'],
+  ['ruhig', 'Ruhig erzählen.', 'Quer über die Wiese hüpfte ein Frosch, zwölf große Sprünge bis zum Teich.'],
+  ['ruhig', 'Ruhig erzählen.', 'Am Bach stand eine alte Mühle. Ihr Rad drehte sich, Tag und Nacht, ohne Pause.'],
+  ['ruhig', 'Ruhig erzählen.', 'Die Kinder zogen ihre Gummistiefel an und stapften durch die Pfützen.'],
+  ['ruhig', 'Ruhig erzählen.', 'Im Herbst färbten sich die Blätter gelb, orange und feuerrot.'],
+  ['ruhig', 'Ruhig erzählen.', 'Der Bäcker schob frühmorgens die Brötchen in den Ofen, und es duftete bis auf die Straße.'],
+  ['ruhig', 'Ruhig erzählen.', 'Xaver, der Dackel, schnüffelte an jedem Busch und wedelte zufrieden mit dem Schwanz.'],
+  ['ruhig', 'Ruhig erzählen.', 'Auf dem Marktplatz plätscherte ein Brunnen, und Tauben pickten nach Krümeln.'],
+  ['ruhig', 'Ruhig erzählen.', 'Hinter dem Hügel wohnte eine Eule, die alles wusste, was im Wald geschah.'],
+  ['ruhig', 'Ruhig erzählen.', 'Der Weg war schmal und steinig, aber am Ende wartete ein wunderschöner Ausblick.'],
+  ['ruhig', 'Ruhig erzählen.', 'Mama Igel sammelte Laub für das Winternest, und die kleinen Igel halfen fleißig mit.'],
+  ['ruhig', 'Ruhig erzählen – mit wörtlicher Rede in normaler Stimme.', '„Komm, wir gehen zum See“, sagte Paula und nahm ihren Bruder an die Hand.'],
+  ['ruhig', 'Ruhig erzählen – mit wörtlicher Rede.', '„Darf ich mitkommen?“, fragte das kleine Schaf. „Natürlich“, antwortete die Ziege.'],
+
+  // C – Gute Nacht
+  ['gutenacht', 'Leise, langsam, gedehnt – als ob das Kind gleich einschläft.', 'Langsam wurde es dunkel, und die ersten Sterne funkelten am Himmel.'],
+  ['gutenacht', 'Leise und gedehnt.', 'Der kleine Bär kuschelte sich in seine Decke und gähnte ganz, ganz lang.'],
+  ['gutenacht', 'Leise und gedehnt.', 'Draußen sang der Wind ein leises Lied, und der Mond schaute durchs Fenster.'],
+  ['gutenacht', 'Leise und gedehnt.', 'Alle Tiere im Wald schliefen jetzt. Nur die Eule hielt Wache.'],
+  ['gutenacht', 'Sehr liebevoll, fast geflüstert.', 'Schlaf gut, mein Schatz. Morgen erzähle ich dir, wie es weitergeht.'],
+  ['gutenacht', 'Leise und gedehnt.', 'Und als alle Lichter aus waren, träumte die kleine Maus von einem riesigen Käse.'],
+
+  // D – Fröhlich
+  ['froehlich', 'Fröhlich, mit einem Lächeln in der Stimme.', 'Heute war Geburtstag! Es gab Kuchen, Luftballons und ganz viele Überraschungen.'],
+  ['froehlich', 'Fröhlich und lebendig.', 'Der Hund sprang so hoch, dass er beinahe eine Wolke erwischt hätte.'],
+  ['froehlich', 'Fröhlich, gern mit kleinem Lachen.', 'Da rutschte der Clown auf der Bananenschale aus und landete mitten im Sahnetortenstück.'],
+  ['froehlich', 'Fröhlich.', '„Juhu, es schneit!“, riefen die Kinder und rannten hinaus.'],
+  ['froehlich', 'Fröhlich und verschmitzt.', 'Das Ferkel suhlte sich im Schlamm und grunzte: Das ist das schönste Bad der Welt!'],
+  ['froehlich', 'Fröhlich.', 'Alle tanzten im Kreis, und sogar der alte Kater wackelte mit dem Schwanz im Takt.'],
+
+  // E – Spannend
+  ['spannend', 'Spannend, etwas leiser und langsamer. Pause vor dem Ende.', 'Plötzlich knackte es im Gebüsch … Was war das?'],
+  ['spannend', 'Spannend, leise.', 'Vorsichtig schlich Tom die knarrende Treppe hinauf. Stufe für Stufe.'],
+  ['spannend', 'Spannend, mit Pause.', 'Die Tür ging ganz langsam auf … und dahinter war … nichts. Nur Dunkelheit.'],
+  ['spannend', 'Spannend.', 'Der Drache öffnete ein Auge. Dann das zweite. Jetzt war er wach.'],
+  ['spannend', 'Spannend, gedrängt.', 'Schnell! Das Floß trieb immer näher auf den Wasserfall zu!'],
+
+  // F – Flüstern
+  ['fluestern', 'Flüstern, wie ein Geheimnis.', 'Psst! Ich verrate dir ein Geheimnis. Aber du darfst es niemandem sagen.'],
+  ['fluestern', 'Flüstern.', 'Ganz leise, damit der Riese nicht aufwacht, schlichen sie an ihm vorbei.'],
+  ['fluestern', 'Flüstern.', 'Hörst du das? Da unten im Keller raschelt etwas.'],
+
+  // G – Aufgeregt / überrascht
+  ['aufgeregt', 'Aufgeregt, schneller.', 'Da! Da vorne! Ich sehe die Schatzkiste!'],
+  ['aufgeregt', 'Überrascht.', 'Oh! Was ist denn das? Ein Brief – mit einem echten Siegel!'],
+  ['aufgeregt', 'Aufgeregt.', 'Der Zug fährt gleich ab! Lauf, so schnell du kannst!'],
+  ['aufgeregt', 'Staunend.', 'Wow! So einen großen Regenbogen hatte noch niemand gesehen.'],
+
+  // H – Traurig / tröstend
+  ['traurig', 'Traurig, langsam.', 'Der kleine Hase saß allein im Regen. Niemand wollte mit ihm spielen.'],
+  ['traurig', 'Tröstend, warm.', 'Aber weißt du was? Am nächsten Tag kam die Sonne wieder heraus.'],
+  ['traurig', 'Tröstend.', 'Sei nicht traurig. Freunde finden einander immer wieder.'],
+
+  // I – Fragen an das Kind
+  ['fragen', 'Neugierig, das Kind direkt ansprechen.', 'Was meinst du, wohin ist der Ball gerollt?'],
+  ['fragen', 'Neugierig.', 'Kannst du den kleinen Vogel auf dem Bild finden?'],
+  ['fragen', 'Freundlich auffordernd.', 'Fertig! Jetzt darfst du umblättern.'],
+  ['fragen', 'Freundlich.', 'Halt, halt! Da haben wir eine Seite übersprungen. Blätterst du nochmal zurück?'],
+  ['fragen', 'Freundlich.', 'Das Buch ist zu Ende. Hat es dir gefallen?'],
+
+  // J – Verstellte Stimmen (für Figuren in Bilderbüchern)
+  ['brummbaer', 'Tief und brummig, wie ein großer Bär.', 'Brumm! Wer hat von meinem Honig genascht?'],
+  ['brummbaer', 'Tief und brummig.', 'Ich bin der große Bär, und das ist mein Wald!'],
+  ['brummbaer', 'Tief und gemütlich brummig.', 'Na gut, na gut. Ihr dürft bleiben. Aber seid leise.'],
+  ['maeuschen', 'Hoch, leise und schnell, wie eine kleine Maus.', 'Piep! Ich bin doch nur eine ganz kleine Maus!'],
+  ['maeuschen', 'Hoch und schnell.', 'Darf ich ein winziges Stückchen Käse haben? Nur ein ganz kleines?'],
+  ['maeuschen', 'Hoch und ängstlich.', 'Oh nein, oh nein, da kommt die Katze!'],
+  ['hexe', 'Kratzig und gackernd, wie eine alte Hexe (nicht zu gruselig).', 'Hihihi! Mein Zaubertrank ist gleich fertig!'],
+  ['hexe', 'Kratzig.', 'Simsalabim, drei Mal schwarzer Kater – und nun verwandle dich!'],
+  ['riese', 'Langsam, laut und schwerfällig, wie ein gutmütiger Riese.', 'Ich … bin … sooo … hungrig. Wo ist mein Frühstück?'],
+  ['riese', 'Langsam und dröhnend.', 'Wer tappt da auf meinem Fuß herum? Das kitzelt!'],
+
+  // K – Laute und Ausrufe
+  ['laute', 'Lebendig, mit Spaß.', 'Plopp! Platsch! Kawumm!'],
+  ['laute', 'Tiergeräusche ganz natürlich nachmachen.', 'Die Kuh macht Muh, das Schaf macht Mäh, und der Hahn macht Kikeriki!'],
+  ['laute', 'Lebendig.', 'Tick, tack, tick, tack – die Uhr schlug zwölf. Bong!'],
+  ['laute', 'Lebendig.', 'Hatschi! Gesundheit! Danke!'],
+
+  // L – Zusammenhängende Geschichten (wichtigste Aufnahmen: natürlicher Erzählfluss)
+  ['geschichte', 'Ganz natürlich vorlesen, wie den Enkeln. Stimmungen dürfen wechseln. Versprecher? Einfach weiterlesen oder nochmal aufnehmen.',
+   'Der kleine Igel Ignaz wollte unbedingt den Schnee sehen. Aber jedes Jahr, wenn der erste Schnee fiel, lag er schon tief in seinem Laubnest und schlief.\n\n„Dieses Jahr bleibe ich wach“, sagte Ignaz entschlossen. Er trank warmen Kräutertee, zählte die Sterne und sang sich selbst Lieder vor.\n\nDoch eines Abends wurden seine Augen immer schwerer … und schwerer … bis er schließlich einschlief.\n\nAm nächsten Morgen weckte ihn ein Kitzeln an der Nase. Eine dicke, weiße Flocke! Ignaz sprang auf und rief: „Schnee! Endlich Schnee!“'],
+  ['geschichte', 'Natürlich vorlesen. Die Stimme der Ziege ruhig, der Fuchs schlau und schmeichelnd.',
+   'Auf einem Bauernhof lebte eine kluge Ziege namens Greta. Eines Tages schlich ein Fuchs um den Zaun.\n\n„Liebe Greta“, sagte der Fuchs mit süßer Stimme, „mach mir doch bitte das Tor auf. Ich möchte nur deine Hühner besuchen.“\n\nGreta kaute gemächlich an einem Grashalm. „Besuchen? Soso. Dann komm doch morgen wieder – wenn der Hofhund Bruno da ist. Der freut sich bestimmt auch über Besuch.“\n\nDer Fuchs schluckte, drehte sich um und verschwand schneller im Wald, als man „Kikeriki“ sagen konnte.'],
+  ['geschichte', 'Natürlich vorlesen, spannend werden lassen und am Ende erleichtert.',
+   'Mia und ihr Opa gingen in der Dämmerung durch den Wald. Die Bäume rauschten, und irgendwo knackte ein Ast.\n\n„Opa“, flüsterte Mia, „da leuchten zwei Augen!“\n\nOpa blieb stehen. Er hob die Taschenlampe ganz langsam … und im Lichtkegel saß – ein kleines Reh. Es schaute sie neugierig an, wackelte mit den Ohren und hüpfte dann davon.\n\nMia lachte erleichtert. „Das war das schönste Gespenst, das ich je gesehen habe!“'],
+  ['geschichte', 'Gute-Nacht-Geschichte: ruhig, warm, gegen Ende immer leiser.',
+   'Als der Mond über dem Dorf aufging, machten sich alle bereit für die Nacht.\n\nDie Hühner hockten auf ihrer Stange. Die Kühe legten sich ins weiche Stroh. Und der alte Kater rollte sich auf dem Ofen zusammen.\n\nIm kleinen Haus am Ende der Straße las die Oma noch eine Geschichte vor. Dann gab sie dem Kind einen Kuss auf die Stirn und flüsterte: „Gute Nacht. Träum was Schönes.“\n\nUnd ganz leise … schlief das ganze Dorf ein.'],
+];
+
+/* ---------------- Speicher (IndexedDB) ---------------- */
+const DB_NAME = 'oma-aufnahme', STORE = 'takes';
+function db() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(DB_NAME, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function speichern(nr, blob) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(STORE, 'readwrite'); t.objectStore(STORE).put(blob, nr); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+async function laden(nr) { const d = await db(); return new Promise((res, rej) => { const r = d.transaction(STORE).objectStore(STORE).get(nr); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function entfernen(nr) { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(STORE, 'readwrite'); t.objectStore(STORE).delete(nr); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
+async function alleSchluessel() { const d = await db(); return new Promise((res, rej) => { const r = d.transaction(STORE).objectStore(STORE).getAllKeys(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+
+/* ---------------- WAV ---------------- */
+function wav(kanal, rate) {
+  const buf = new ArrayBuffer(44 + kanal.length * 2), v = new DataView(buf);
+  const s = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  s(0, 'RIFF'); v.setUint32(4, 36 + kanal.length * 2, true); s(8, 'WAVE'); s(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  s(36, 'data'); v.setUint32(40, kanal.length * 2, true);
+  for (let i = 0; i < kanal.length; i++) { const x = Math.max(-1, Math.min(1, kanal[i])); v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true); }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+/* ---------------- ZIP (ohne Kompression) ---------------- */
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b) { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+async function zip(dateien) {   // [{name, daten: Uint8Array}]
+  const teile = [], verz = []; let pos = 0;
+  for (const f of dateien) {
+    const name = new TextEncoder().encode(f.name), crc = crc32(f.daten), n = f.daten.length;
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true);
+    h.setUint32(14, crc, true); h.setUint32(18, n, true); h.setUint32(22, n, true); h.setUint16(26, name.length, true);
+    teile.push(h.buffer, name, f.daten);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
+    c.setUint32(16, crc, true); c.setUint32(20, n, true); c.setUint32(24, n, true); c.setUint16(28, name.length, true); c.setUint32(42, pos, true);
+    verz.push(c.buffer, name);
+    pos += 30 + name.length + n;
+  }
+  const groesse = verz.reduce((s, x) => s + (x.byteLength ?? x.length), 0);
+  const e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, dateien.length, true); e.setUint16(10, dateien.length, true);
+  e.setUint32(12, groesse, true); e.setUint32(16, pos, true);
+  return new Blob([...teile, ...verz, e.buffer], { type: 'application/zip' });
+}
+
+/* ---------------- App ---------------- */
+const $ = (id) => document.getElementById(id);
+let nr = 0, fertig = new Set(), rekorder = null, strom = null, ctx = null, analyser = null, teile = [], spieler = null;
+try { nr = Math.min(SKRIPT.length - 1, Number(localStorage.getItem('oma-nr')) || 0); } catch (e) { /* ohne Speicher */ }
+
+function dateiname(i) { return `${String(i + 1).padStart(3, '0')}_${SKRIPT[i][0]}`; }
+
+function zeigen() {
+  const [stimmung, regie, text] = SKRIPT[nr];
+  $('stimmung').textContent = stimmung === 'gutenacht' ? 'gute Nacht' : stimmung === 'einverstaendnis' ? 'Einverständnis' : stimmung;
+  $('stimmung').style.background = FARBEN[stimmung] || '#777';
+  $('regie').textContent = regie;
+  $('text').textContent = text;
+  $('text').classList.toggle('lang', text.length > 220);
+  $('fortschritt').textContent = `${nr + 1} / ${SKRIPT.length} · ${fertig.size} fertig`;
+  $('balken').style.width = (100 * fertig.size / SKRIPT.length) + '%';
+  $('zurueck').disabled = nr === 0; $('weiter').disabled = nr === SKRIPT.length - 1;
+  $('anhoeren').disabled = $('loeschen').disabled = !fertig.has(nr);
+  $('status').innerHTML = fertig.has(nr) ? '<span class="ok">✓ Aufgenommen</span> – nochmal aufnehmen ersetzt sie.' : '';
+  [...$('liste').children].forEach((el, i) => { el.classList.toggle('fertig', fertig.has(i)); el.style.fontWeight = i === nr ? '700' : ''; });
+  try { localStorage.setItem('oma-nr', nr); } catch (e) { /* egal */ }
+}
+
+function listeBauen() {
+  $('liste').innerHTML = '';
+  SKRIPT.forEach(([st, , t], i) => {
+    const d = document.createElement('div');
+    d.textContent = `${i + 1}. ${t.slice(0, 60)}${t.length > 60 ? '…' : ''}`;
+    d.onclick = () => { if (!rekorder) { nr = i; zeigen(); window.scrollTo(0, 0); } };
+    $('liste').appendChild(d);
+  });
+}
+
+async function mikrofon() {
+  if (strom) return;
+  strom = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  analyser = ctx.createAnalyser(); analyser.fftSize = 1024;
+  ctx.createMediaStreamSource(strom).connect(analyser);
+  const daten = new Float32Array(analyser.fftSize);
+  (function pegel() {
+    analyser.getFloatTimeDomainData(daten);
+    let spitze = 0; for (const x of daten) spitze = Math.max(spitze, Math.abs(x));
+    const el = $('pegel'); el.style.width = Math.min(100, spitze * 140) + '%';
+    el.style.background = spitze > 0.85 ? 'var(--rot)' : 'var(--gruen)';
+    if (rekorder && spitze > 0.95) $('hinweis').textContent = 'Etwas zu laut – bitte ein Stück weiter weg vom Handy.';
+    requestAnimationFrame(pegel);
+  })();
+}
+
+async function aufnahmeUmschalten() {
+  if (rekorder) { rekorder.stop(); return; }
+  try { await mikrofon(); } catch (e) { $('hinweis').textContent = 'Kein Zugriff aufs Mikrofon: ' + e.message; return; }
+  if (ctx.state === 'suspended') await ctx.resume();
+  teile = [];
+  rekorder = new MediaRecorder(strom);
+  rekorder.ondataavailable = (e) => e.data.size && teile.push(e.data);
+  rekorder.onstop = async () => {
+    const roh = new Blob(teile, { type: rekorder.mimeType });
+    rekorder = null;
+    $('aufnehmen').textContent = '● Aufnehmen'; $('aufnehmen').classList.remove('laeuft');
+    $('hinweis').textContent = 'Wird gespeichert …';
+    try {
+      const audio = await ctx.decodeAudioData(await roh.arrayBuffer());
+      if (audio.duration < 0.8) { $('hinweis').textContent = 'Das war zu kurz – bitte nochmal.'; return; }
+      await speichern(nr, wav(audio.getChannelData(0), audio.sampleRate));
+      fertig.add(nr);
+      $('hinweis').textContent = `Gespeichert (${audio.duration.toFixed(1)} s). Anhören oder weiter zum nächsten Text.`;
+      zeigen();
+    } catch (e) { $('hinweis').textContent = 'Speichern fehlgeschlagen: ' + e.message; }
+  };
+  rekorder.start();
+  $('aufnehmen').textContent = '■ Fertig'; $('aufnehmen').classList.add('laeuft');
+  $('hinweis').textContent = 'Aufnahme läuft … 1 Sekunde still, dann lesen.';
+}
+
+$('aufnehmen').onclick = aufnahmeUmschalten;
+$('zurueck').onclick = () => { if (!rekorder && nr > 0) { nr--; zeigen(); $('hinweis').textContent = ''; } };
+$('weiter').onclick = () => { if (!rekorder && nr < SKRIPT.length - 1) { nr++; zeigen(); $('hinweis').textContent = ''; } };
+$('anhoeren').onclick = async () => {
+  const b = await laden(nr); if (!b) return;
+  if (spieler) spieler.pause();
+  spieler = new Audio(URL.createObjectURL(b)); spieler.play();
+};
+$('loeschen').onclick = async () => { await entfernen(nr); fertig.delete(nr); zeigen(); $('hinweis').textContent = 'Aufnahme gelöscht.'; };
+$('drucken').onclick = () => window.print();
+
+$('exportieren').onclick = async () => {
+  const kuerzel = ($('kuerzel').value || 'oma').replace(/[^a-z0-9_-]/gi, '') || 'oma';
+  const dateien = [], zeilen = ['datei|stimmung|text'];
+  for (const i of [...fertig].sort((a, b) => a - b)) {
+    const b = await laden(i); if (!b) continue;
+    const name = `${kuerzel}_${dateiname(i)}.wav`;
+    dateien.push({ name, daten: new Uint8Array(await b.arrayBuffer()) });
+    zeilen.push(`${name}|${SKRIPT[i][0]}|${SKRIPT[i][2].replace(/\n+/g, ' ')}`);
+  }
+  if (!dateien.length) { $('exportStatus').textContent = 'Noch keine Aufnahmen vorhanden.'; return; }
+  dateien.push({ name: `${kuerzel}_texte.csv`, daten: new TextEncoder().encode(zeilen.join('\n')) });
+  const blob = await zip(dateien), datei = new File([blob], `${kuerzel}_aufnahmen.zip`, { type: 'application/zip' });
+  $('exportStatus').textContent = `${dateien.length - 1} Aufnahmen, ${(blob.size / 1e6).toFixed(1)} MB.`;
+  if (navigator.canShare && navigator.canShare({ files: [datei] })) {
+    try { await navigator.share({ files: [datei], title: 'Oma-Aufnahmen' }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = datei.name; a.click();
+};
+
+// Druckansicht
+$('druck').innerHTML = '<h1>Vorlese-App – Aufnahmeskript</h1>' + SKRIPT.map(([st, r, t], i) =>
+  `<h2><span class="nr">${i + 1}.</span> ${st} – <i>${r}</i></h2><p>${t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>')}</p>`).join('');
+
+(async () => {
+  listeBauen();
+  try { fertig = new Set(await alleSchluessel()); } catch (e) { $('hinweis').textContent = 'Speicher nicht verfügbar (privates Fenster?) – Aufnahmen gehen beim Schließen verloren.'; }
+  zeigen();
+})();
+</script>
+</body>
+</html>
