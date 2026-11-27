@@ -255,3 +255,10 @@ button { font: inherit; border: 0; cursor: pointer; }
 #laden .spur i.unbestimmt { width: 35% !important; animation: hinUndHer 1.2s ease-in-out infinite alternate; }
 @keyframes hinUndHer { from { margin-left: 0; } to { margin-left: 65%; } }
 #laden p { margin: 8px 0 0; font-size: 15px; font-weight: 700; color: #555; }
+
+/* ===== Eigene Stimme ===== */
+.stimmbox { border: 2px solid #e3e0ea; border-radius: 14px; padding: 4px 12px 10px; margin: 14px 0; }
+.stimmbox .check { font-weight: 500; font-size: 14px; align-items: flex-start; }
+.marke { background: var(--sonne); color: #5a4300; font-size: 12px; padding: 2px 8px; border-radius: 8px; margin-left: 6px; }
+.lesetext { font-size: 16px; line-height: 1.5; color: #333; white-space: pre-line; }
+#aufnahmeZeit { align-self: center; font-weight: 700; }

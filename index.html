@@ -116,6 +116,27 @@
       </label>
       <p class="hinweis">Schon gelesene Seiten erkennt die App wieder und fragt die KI dafür nicht erneut.</p>
 
+      <div id="eigeneStimmeBox" class="stimmbox">
+        <label>Eigene Stimme <span class="marke">Premium</span></label>
+        <p class="hinweis" id="eigeneStimmeStatus">Noch keine eigene Stimme.</p>
+        <label class="check"><input id="stimmeEinverstanden" type="checkbox">
+          Das ist meine eigene Stimme. Ich bin einverstanden, dass daraus eine KI-Stimme erstellt wird, die nur auf diesem Handy zum Vorlesen genutzt wird. Ich kann sie jederzeit löschen.</label>
+        <details class="hinweis">
+          <summary><b>Text zum Vorlesen (ca. 1–2 Minuten)</b></summary>
+          <p class="lesetext">Es war einmal ein kleiner Igel, der wohnte am Rand eines großen Waldes. Jeden Morgen, wenn die Sonne über die Hügel schaute, streckte er seine Nase aus dem Laub und schnupperte. Heute roch es nach Regen, nach Pilzen und ein kleines bisschen nach Abenteuer.
+          „Wohin gehst du denn so früh?“, fragte die Amsel vom Ast herunter. „Ich suche den höchsten Baum im ganzen Wald“, antwortete der Igel stolz. „Von dort oben will ich sehen, wie weit die Welt reicht.“
+          Die Amsel lachte fröhlich. „Aber du kannst doch gar nicht klettern!“ Der Igel überlegte kurz. Dann sagte er leise: „Vielleicht nicht. Aber vielleicht hilft mir jemand.“
+          Und so wanderte er los – über weiche Moospolster, an rauschenden Bächen vorbei und durch hohes, kitzelndes Gras. Unterwegs traf er ein müdes Eichhörnchen, einen neugierigen Fuchs und eine alte, weise Schildkröte. Jeder erzählte ihm etwas Neues, und jeder wollte ein Stück mitkommen.
+          Als es Abend wurde, saßen sie alle zusammen auf einem großen, warmen Stein. Die Sterne funkelten, der Mond lächelte, und der kleine Igel merkte: Die Welt ist am schönsten, wenn man sie gemeinsam entdeckt. Gute Nacht, kleiner Igel. Gute Nacht, ihr lieben Freunde.</p>
+        </details>
+        <div class="zeile">
+          <button id="aufnahmeKnopf" class="knopf">Aufnahme starten</button>
+          <span id="aufnahmeZeit" class="hinweis"></span>
+        </div>
+        <button id="stimmeLoeschen" class="knopf rot klein" hidden>Eigene Stimme löschen</button>
+        <p class="hinweis">Tipp: ruhiger Raum, Handy ca. 20 cm vor dem Mund, so lesen wie beim Vorlesen am Bett.</p>
+      </div>
+
       <label>Lesegeschwindigkeit <span id="tempoWert"></span>
         <input id="tempo" type="range" min="0.6" max="1.3" step="0.05">
       </label>

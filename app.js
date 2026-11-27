@@ -377,7 +377,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
      Einstellungen (localStorage, mit Absicherung für private Fenster)
      ------------------------------------------------------------------- */
   const Einstellungen = {
-    standard: { tempo: 0.9, stimme: 'piper:0', empfindlichkeit: 5, vorschau: true, diagnose: true, leser: 'ki-haiku' },
+    standard: { eigeneStimme: null, tempo: 0.9, stimme: 'piper:0', empfindlichkeit: 5, vorschau: true, diagnose: true, leser: 'ki-haiku' },
     laden() {
       try {
         const e = { ...this.standard, ...JSON.parse(localStorage.getItem('vorlese-einstellungen') || '{}') };
@@ -758,6 +758,138 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
+  /* -------------------------------------------------------------------
+     EIGENE STIMME (Aufpreis-Funktion) – über den Worker bei ElevenLabs.
+     Die Stimme ist an dieses Gerät gebunden (Geräte-Kennung + signierter Schein).
+     Gesprochene Sätze bleiben nur auf diesem Gerät (IndexedDB, 30 Tage).
+     ------------------------------------------------------------------- */
+  const KI_BASIS = KI_DIENST_BASIS();
+  function KI_DIENST_BASIS() { return 'https://vorlese-ki.news-3dbe51.workers.dev'; }
+
+  /** Zufällige, dauerhafte Kennung dieses Geräts (verlässt das Gerät nur zur Prüfung beim Worker). */
+  function geraeteKennung() {
+    try {
+      let k = localStorage.getItem('vorlese-geraet');
+      if (!k) {
+        k = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+        localStorage.setItem('vorlese-geraet', k);
+      }
+      return k;
+    } catch (e) { return ''; }
+  }
+
+  /** Audio-Speicher für gesprochene Sätze der eigenen Stimme (nur auf diesem Gerät). */
+  const AudioSpeicher = (() => {
+    let db = null;
+    const oeffnen = () => db || (db = new Promise((ok, fehler) => {
+      const a = indexedDB.open('vorlese-audio', 1);
+      a.onupgradeneeded = () => a.result.createObjectStore('stuecke', { keyPath: 'k' });
+      a.onsuccess = () => ok(a.result);
+      a.onerror = () => fehler(a.error);
+    }));
+    const tx = async (modus, arbeit) => {
+      const d = await oeffnen();
+      return new Promise((ok, fehler) => {
+        const t = d.transaction('stuecke', modus);
+        const r = arbeit(t.objectStore('stuecke'));
+        t.oncomplete = () => ok(r && 'result' in r ? r.result : undefined);
+        t.onerror = () => fehler(t.error);
+      });
+    };
+    return {
+      holen: (k) => tx('readonly', s => s.get(k)).catch(() => null),
+      ablegen: (k, blob) => tx('readwrite', s => s.put({ k, blob, zeit: Date.now() })).catch(() => {}),
+      leeren: () => tx('readwrite', s => s.clear()).catch(() => {}),
+      async aufraeumen(tage = 30) {
+        const grenze = Date.now() - tage * 86400000;
+        const alle = await tx('readonly', s => s.getAll()).catch(() => []);
+        const alt = (alle || []).filter(e => e.zeit < grenze);
+        if (alt.length) await tx('readwrite', s => alt.forEach(e => s.delete(e.k))).catch(() => {});
+      },
+    };
+  })();
+  AudioSpeicher.aufraeumen();
+
+  class EigeneStimme {
+    constructor() {
+      this.daten = null;        // { stimme, schein } aus den Einstellungen
+      this.tempo = 0.9;
+      this.laufNummer = 0;
+      this.quelle = null;
+      this.status = 'bereit';
+    }
+
+    laden() { return Promise.resolve(); }
+    async erzeugeAudio() { return null; }
+
+    /** Ein Textstück als AudioBuffer: erst aus dem Gerätespeicher, sonst vom Worker. */
+    async holen(text, vorher, nachher) {
+      const k = `${this.daten.stimme}|${this.tempo}|${text}`;
+      let eintrag = await AudioSpeicher.holen(k);
+      let blob = eintrag && eintrag.blob;
+      if (!blob) {
+        const r = await fetch(`${KI_BASIS}/sprechen`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...this.daten, geraet: geraeteKennung(), text, vorher, nachher, tempo: this.tempo / 0.9 }),
+        });
+        if (!r.ok) {
+          const j = await r.json().catch(() => ({}));
+          throw new Error(j.fehler || `Dienst ${r.status}`);
+        }
+        blob = await r.blob();
+        AudioSpeicher.ablegen(k, blob);
+      }
+      return await Ton.ctx.decodeAudioData(await blob.arrayBuffer());
+    }
+
+    abspielen(puffer, nummer) {
+      return new Promise((ok) => {
+        if (nummer !== this.laufNummer || !Ton.ctx) return ok();
+        const q = Ton.ctx.createBufferSource();
+        q.buffer = puffer;
+        q.connect(Ton.ctx.destination);
+        q.onended = () => { if (this.quelle === q) this.quelle = null; ok(); };
+        this.quelle = q;
+        q.start();
+      });
+    }
+
+    async sprich(text, ab = 0, melden = () => {}) {
+      this.stopp();
+      const nummer = ++this.laufNummer;
+      if (!this.daten || !Ton.ctx) return Vorleser.piper.sprich(text, ab, melden);
+      const stuecke = Logik.inStueckeTeilen(text, 220);
+      const start = Math.min(ab, stuecke.length - 1);
+      const holeStueck = (i) => this.holen(stuecke[i], stuecke.slice(Math.max(0, i - 2), i).join(' '), stuecke.slice(i + 1, i + 3).join(' '));
+      try {
+        // Satz i abspielen, währenddessen Satz i+1 holen
+        let naechstes = holeStueck(start);
+        for (let i = start; i < stuecke.length; i++) {
+          const puffer = await naechstes;
+          if (nummer !== this.laufNummer) return false;
+          melden(i);
+          naechstes = i + 1 < stuecke.length ? holeStueck(i + 1) : null;
+          if (naechstes) naechstes.catch(() => {});
+          await this.abspielen(puffer, nummer);
+          if (nummer !== this.laufNummer) return false;
+        }
+        this.status = 'bereit';
+        return true;
+      } catch (e) {
+        // Kein Internet / ElevenLabs gestört → Thorsten liest weiter, damit das Kind nicht wartet
+        this.status = 'Fehler: ' + (e && e.message || e) + ' → Thorsten';
+        if (nummer !== this.laufNummer) return false;
+        return Vorleser.piper.sprich(text, ab, melden);
+      }
+    }
+
+    stopp() {
+      this.laufNummer++;
+      if (this.quelle) { try { this.quelle.stop(); } catch (e) { /* schon beendet */ } this.quelle = null; }
+    }
+  }
+
   /* Vorlage für später (nicht aktiv):
   class CloudStimme {
     async erzeugeAudio(text) {
@@ -775,20 +907,23 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const Vorleser = {
     piper: new PiperStimme(),
     handy: new WebSpeechStimme(),
+    eigen: new EigeneStimme(),
     stimme: null,          // aktuell verwendete Stimme
     audio: null,
 
     /** Auswahl: "piper:<sprecher>" (Standard) oder "handy". */
     waehle(wert, tempo) {
       if (this.stimme) this.stimme.stopp();
-      if (wert === 'handy') {
+      if (wert === 'eigen' && this.eigen.daten) {
+        this.stimme = this.eigen;
+      } else if (wert === 'handy') {
         this.stimme = this.handy;
       } else {
         this.stimme = this.piper;
         const m = /^piper:(\d+)$/.exec(wert || '');
         this.piper.sprecher = m ? Number(m[1]) : 0;
       }
-      this.piper.tempo = this.handy.tempo = tempo;
+      this.piper.tempo = this.handy.tempo = this.eigen.tempo = tempo;
     },
 
     async vorlesen({ text, audio }, ab = 0, melden = () => {}) {
@@ -1069,7 +1204,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   const einstellungen = Einstellungen.laden();
   const erkenner = new Logik.UmblaetterErkenner(Logik.schwellenAusEmpfindlichkeit(einstellungen.empfindlichkeit));
-  if (einstellungen.stimme !== 'handy' && !/^piper:/.test(einstellungen.stimme)) einstellungen.stimme = 'piper:0';
+  if (!['handy', 'eigen'].includes(einstellungen.stimme) && !/^piper:/.test(einstellungen.stimme)) einstellungen.stimme = 'piper:0';
+  Vorleser.eigen.daten = einstellungen.eigeneStimme || null;
   Vorleser.waehle(einstellungen.stimme, einstellungen.tempo);
 
   const app = {
@@ -1177,7 +1313,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     // iPhone: Ton muss durch einen Tipp "freigeschaltet" werden
     Ton.freischalten();
     if (Vorleser.stimme === Vorleser.handy) Vorleser.handy.sprich('');
-    const stimmeBereit = Vorleser.stimme === Vorleser.piper ? Vorleser.piper.laden() : Promise.resolve();
+    const stimmeBereit = Vorleser.stimme.laden ? Vorleser.stimme.laden() : Promise.resolve();
     stimmeBereit.catch(() => {});
     el.buehne.classList.remove('start');
     el.steuerung.hidden = false;
@@ -1495,7 +1631,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       `${app.zustand}${app.pruefen ? ' (prüft)' : ''} | ${z} | Satz ${app.position + 1}${app.fertig ? ' fertig' : ''} | ` +
       `Bewegung ${app.letzterDiff.toFixed(1)} ` +
       `(Grund ${erkenner.grund.toFixed(0)}, Ruhe < ${erkenner.effRuhe.toFixed(0)}, Blättern > ${erkenner.effBewegung.toFixed(0)}) | ` +
-      `Texterkennung: ${Texterkennung.status} | Stimme: ${Vorleser.stimme === Vorleser.handy ? 'Handy' : Vorleser.piper.status}` +
+      `Texterkennung: ${Texterkennung.status} | Stimme: ${Vorleser.stimme === Vorleser.handy ? 'Handy' : Vorleser.stimme === Vorleser.eigen ? 'eigene – ' + Vorleser.eigen.status : Vorleser.piper.status}` +
       (app.ergebnis ? ` | Letzter Blick: ${app.ergebnis}` : '') +
       (app.fehler ? ` | FEHLER: ${app.fehler}` : '');
   }, 500);
@@ -1582,6 +1718,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     el.vorschau.checked = einstellungen.vorschau;
     el.diagnoseWahl.checked = einstellungen.diagnose;
     el.leserWahl.value = einstellungen.leser;
+    stimmeUIAktualisieren();
     stimmenListeFuellen();
     el.letzterText.textContent = app.letzteSeite ? `Zuletzt erkannt: ${app.letzteSeite.text}` : '';
     try {
@@ -1601,6 +1738,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       ['piper:5', 'Thorsten müde – Gute-Nacht-Stimme'],
       ['handy', 'Handy-Stimme (Notlösung)'],
     ].forEach(([wert, name]) => el.stimmeWahl.add(new Option(name, wert)));
+    if (einstellungen.eigeneStimme) el.stimmeWahl.add(new Option('Eigene Stimme', 'eigen'), 0);
     el.stimmeWahl.value = einstellungen.stimme;
   }
 
@@ -1650,6 +1788,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     leerenBestaetigen = false;
     try { await Speicher.leeren(); } catch (e) { /* egal */ }
     Aufnahmen.leeren();
+    AudioSpeicher.leeren();
     app.gelesen = [];
     app.letzteSeite = null;
     el.cacheZahl.textContent = '0';
@@ -1675,6 +1814,107 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     app.pausiert = false;
     app.letzteSeite = null;   // Testbild immer vorlesen
     await seiteVerarbeiten(c);
+  });
+
+  /* ---------- Eigene Stimme aufnehmen ---------- */
+  const stimmeUI = {
+    box: $('eigeneStimmeBox'), status: $('eigeneStimmeStatus'), einverstanden: $('stimmeEinverstanden'),
+    knopf: $('aufnahmeKnopf'), zeit: $('aufnahmeZeit'), loeschen: $('stimmeLoeschen'),
+  };
+  let rekorder = null, aufnahmeTeile = [], aufnahmeStart = 0, aufnahmeUhr = null, mikro = null;
+
+  function stimmeUIAktualisieren(text) {
+    const da = !!einstellungen.eigeneStimme;
+    stimmeUI.status.textContent = text || (da ? '✓ Eigene Stimme ist eingerichtet (nur auf diesem Handy).' : 'Noch keine eigene Stimme.');
+    stimmeUI.loeschen.hidden = !da;
+    stimmeUI.knopf.textContent = rekorder ? 'Aufnahme beenden' : (da ? 'Neu aufnehmen' : 'Aufnahme starten');
+  }
+
+  stimmeUI.knopf.addEventListener('click', async () => {
+    if (rekorder) {
+      if (Date.now() - aufnahmeStart < 60000) { stimmeUIAktualisieren('Bitte mindestens 1 Minute lesen – weiter geht’s.'); return; }
+      rekorder.stop();
+      return;
+    }
+    if (!stimmeUI.einverstanden.checked) { stimmeUIAktualisieren('Bitte zuerst das Einverständnis bestätigen.'); return; }
+    try {
+      mikro = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true } });
+    } catch (e) { stimmeUIAktualisieren('Mikrofon nicht erlaubt: ' + (e.message || e)); return; }
+    const typ = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+    rekorder = new MediaRecorder(mikro, typ ? { mimeType: typ } : undefined);
+    aufnahmeTeile = [];
+    rekorder.ondataavailable = (e) => { if (e.data.size) aufnahmeTeile.push(e.data); };
+    rekorder.onstop = () => aufnahmeHochladen(typ);
+    rekorder.start(1000);
+    aufnahmeStart = Date.now();
+    aufnahmeUhr = setInterval(() => {
+      const s = Math.round((Date.now() - aufnahmeStart) / 1000);
+      stimmeUI.zeit.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` + (s < 60 ? ' (mind. 1:00)' : ' ✓');
+      if (s >= 150 && rekorder) rekorder.stop();   // nach 2,5 Minuten automatisch Schluss
+    }, 500);
+    stimmeUIAktualisieren('Aufnahme läuft – lies den Text unten ruhig und freundlich vor.');
+  });
+
+  async function aufnahmeHochladen(typ) {
+    clearInterval(aufnahmeUhr);
+    if (mikro) mikro.getTracks().forEach(t => t.stop());
+    rekorder = null;
+    stimmeUI.zeit.textContent = '';
+    stimmeUIAktualisieren('Stimme wird eingerichtet … (ca. 10–30 Sekunden)');
+    try {
+      const blob = new Blob(aufnahmeTeile, { type: typ || 'audio/mp4' });
+      aufnahmeTeile = [];
+      const form = new FormData();
+      form.append('aufnahme', blob, /webm/.test(typ) ? 'aufnahme.webm' : 'aufnahme.m4a');
+      form.append('geraet', geraeteKennung());
+      form.append('einverstanden', '1');
+      const r = await fetch(`${KI_BASIS}/stimme`, { method: 'POST', body: form });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.fehler + (j.text ? ` (${j.text})` : ''));
+      // alte Stimme (falls vorhanden) bei ElevenLabs entfernen
+      if (einstellungen.eigeneStimme) stimmeEntfernen(einstellungen.eigeneStimme).catch(() => {});
+      einstellungen.eigeneStimme = { stimme: j.stimme, schein: j.schein };
+      einstellungen.stimme = 'eigen';
+      Vorleser.eigen.daten = einstellungen.eigeneStimme;
+      Vorleser.waehle('eigen', einstellungen.tempo);
+      speichern();
+      AudioSpeicher.leeren();
+      stimmenListeFuellen();
+      stimmeUIAktualisieren(j.pruefung ? 'Eingerichtet, ElevenLabs verlangt aber noch eine Prüfung.' : '✓ Fertig! Ab jetzt liest die App mit deiner Stimme.');
+      Ton.freischalten();
+      Vorleser.stimme.sprich('Hallo! So klinge ich jetzt. Ich freue mich aufs Vorlesen.');
+    } catch (e) {
+      stimmeUIAktualisieren('Das hat nicht geklappt: ' + (e.message || e));
+    }
+  }
+
+  function stimmeEntfernen(daten) {
+    return fetch(`${KI_BASIS}/stimme-loeschen`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...daten, geraet: geraeteKennung() }),
+    });
+  }
+
+  let loeschenBestaetigen = false;
+  stimmeUI.loeschen.addEventListener('click', async () => {
+    if (!loeschenBestaetigen) {
+      loeschenBestaetigen = true;
+      stimmeUI.loeschen.textContent = 'Wirklich löschen?';
+      setTimeout(() => { loeschenBestaetigen = false; stimmeUI.loeschen.textContent = 'Eigene Stimme löschen'; }, 4000);
+      return;
+    }
+    loeschenBestaetigen = false;
+    stimmeUI.loeschen.textContent = 'Eigene Stimme löschen';
+    const daten = einstellungen.eigeneStimme;
+    try { if (daten) await stimmeEntfernen(daten); } catch (e) { /* trotzdem lokal entfernen */ }
+    einstellungen.eigeneStimme = null;
+    if (einstellungen.stimme === 'eigen') einstellungen.stimme = 'piper:0';
+    Vorleser.eigen.daten = null;
+    Vorleser.waehle(einstellungen.stimme, einstellungen.tempo);
+    speichern();
+    AudioSpeicher.leeren();
+    stimmenListeFuellen();
+    stimmeUIAktualisieren('Eigene Stimme gelöscht – auf dem Handy und bei ElevenLabs.');
   });
 
   function elternSchliessen() {
