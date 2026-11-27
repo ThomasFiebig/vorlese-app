@@ -1079,6 +1079,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     seiteFp: null,         // Bild-Fingerabdruck dazu (KI-Modus)
     seiteTexte: [],        // alle Texte auf diesem Bild
     gelesen: [],           // zuletzt gelesene Seitentexte (für Doppelseiten)
+    kiDrehung: 0,          // so weit wird das Kamerabild vor dem Senden gedreht (lernt die App)
     position: 0,           // aktueller Satz dieser Seite
     fertig: true,          // Seite zu Ende gelesen?
     pruefen: false,        // Texterkennung läuft gerade
@@ -1149,7 +1150,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   function ladeAnzeigeAktualisieren() {
     const P = Vorleser.piper;
     const stimmeFertig = Vorleser.stimme !== P || P.status === 'bereit' || /^Fehler/.test(P.status);
-    const ocrFertig = Texterkennung.status === 'bereit' || /^Fehler/.test(Texterkennung.status);
+    const ocrFertig = einstellungen.leser !== 'offline' || Texterkennung.status === 'bereit' || /^Fehler/.test(Texterkennung.status);
     if (stimmeFertig && ocrFertig) { el.laden.hidden = true; return; }
     let text, anteil = null;
     if (!stimmeFertig && /lädt/.test(P.status)) {
@@ -1197,7 +1198,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     try {
-      await Texterkennung.vorbereiten();
+      // Eingebaute Texterkennung nur abwarten, wenn ohne Internet gelesen wird (sonst lädt sie nebenbei als Reserve)
+      if (einstellungen.leser === 'offline') await Texterkennung.vorbereiten();
     } catch (e) {
       console.error(e);
       app.fehler = 'Texterkennung laden: ' + (e && e.message || e);
@@ -1207,6 +1209,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       setzeZustand('pause');
       return;
     }
+
+    // Sofort ins Buch schauen – die erste Seite wird schon gelesen, während die Stimme noch lädt
+    erkenner.zuruecksetzen(true);
+    Kamera.vergessen();
+    setzeZustand('schaut');
+    app.takt = setInterval(beobachten, 250); // ca. 4 Bilder pro Sekunde
 
     // Stimme fertig laden (beim allerersten Start einmalig ca. 77 MB)
     try {
@@ -1219,12 +1227,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       clearInterval(ladeAnzeige);
       el.laden.hidden = true;
     }
-    await Vorleser.stimme.sprich('Hallo! Ich schaue jetzt in dein Buch.');
-
-    erkenner.zuruecksetzen(true);   // die erste Seite liegt schon da → gleich lesen
-    Kamera.vergessen();
-    setzeZustand('schaut');
-    app.takt = setInterval(beobachten, 250); // ca. 4 Bilder pro Sekunde
+    // Begrüßen nur, wenn nicht schon gelesen wird
+    if (app.zustand === 'schaut' && !app.pruefen && !app.seite) {
+      await Vorleser.stimme.sprich('Hallo! Ich schaue jetzt in dein Buch.');
+    }
   });
 
   /* ---------- Umblättern beobachten (auch während des Vorlesens) ---------- */
@@ -1316,8 +1322,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           texte = bekannt.texte; quelle = 'Erinnerung';
         } else {
           try {
-            texte = Logik.kiTexte(await KiLeser.lesen(canvas, einstellungen.leser === 'ki-haiku' ? 'haiku' : 'opus'));
-            quelle = KiLeser.info;
+            const modell = einstellungen.leser === 'ki-opus' ? 'opus' : 'haiku';
+            const gedreht = (grad) => (grad ? Texterkennung.drehen(canvas, grad) : canvas);
+            let bild = gedreht(app.kiDrehung);
+            let antwort = await KiLeser.lesen(bild, modell);
+            if (bild !== canvas) bild.width = bild.height = 0;
+            const noetig = Number(antwort.drehung || 0);
+            if (noetig) {
+              // Foto lag schief (Handy quer/hochkant, Bildschirmdrehung gesperrt): gerade drehen,
+              // merken und diese Seite einmal aufrecht neu lesen lassen – aufrecht liest die KI genauer.
+              app.kiDrehung = (app.kiDrehung + noetig) % 360;
+              bild = gedreht(app.kiDrehung);
+              antwort = await KiLeser.lesen(bild, modell);
+              if (bild !== canvas) bild.width = bild.height = 0;
+            }
+            texte = Logik.kiTexte(antwort);
+            quelle = KiLeser.info + (app.kiDrehung ? `, gedreht ${app.kiDrehung}°` : '');
             Aufnahmen.merken(fp, texte);
           } catch (e) {
             app.fehler = 'KI: ' + (e && e.message || e) + ' → Offline-Texterkennung';
