@@ -250,6 +250,29 @@ function wav(kanal, rate) {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
+/* Lautstärke angleichen: lauteste Stelle auf ca. 90 % (max. 30-fach), damit die Wiedergabe gut hörbar ist.
+   Das ändert nur die Lautstärke, nicht den Klang – für das Stimmen-Training unbedenklich. */
+function angleichen(kanal) {
+  let spitze = 0; for (const x of kanal) spitze = Math.max(spitze, Math.abs(x));
+  const faktor = spitze > 0 ? Math.min(30, 0.9 / spitze) : 1;
+  if (Math.abs(faktor - 1) < 0.05) return { kanal, spitze, faktor: 1 };
+  const neu = new Float32Array(kanal.length);
+  for (let i = 0; i < kanal.length; i++) neu[i] = kanal[i] * faktor;
+  return { kanal: neu, spitze, faktor };
+}
+// Ältere Aufnahmen (vor der Anpassung) beim Abspielen/Sichern nachträglich angleichen
+async function lauterMachen(nr, blob) {
+  const roh = new Uint8Array(await blob.arrayBuffer());
+  const v = new DataView(roh.buffer), rate = v.getUint32(24, true), n = (roh.length - 44) / 2;
+  const kanal = new Float32Array(n);
+  for (let i = 0; i < n; i++) kanal[i] = v.getInt16(44 + i * 2, true) / 0x8000;
+  const a = angleichen(kanal);
+  if (a.faktor === 1) return blob;
+  const neu = wav(a.kanal, rate);
+  await speichern(nr, neu);
+  return neu;
+}
+
 /* ---------------- ZIP (ohne Kompression) ---------------- */
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 function crc32(b) { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
@@ -349,9 +372,13 @@ async function aufnahmeUmschalten() {
     try {
       const audio = await ctx.decodeAudioData(await roh.arrayBuffer());
       if (audio.duration < 0.8) { $('hinweis').textContent = 'Das war zu kurz – bitte nochmal.'; return; }
-      await speichern(nr, wav(audio.getChannelData(0), audio.sampleRate));
+      const a = angleichen(audio.getChannelData(0));
+      await speichern(nr, wav(a.kanal, audio.sampleRate));
+      if (a.spitze < 0.05) $('hinweis').dataset.leise = '1'; else delete $('hinweis').dataset.leise;
       fertig.add(nr);
-      $('hinweis').textContent = `Gespeichert (${audio.duration.toFixed(1)} s). Anhören oder weiter zum nächsten Text.`;
+      $('hinweis').textContent = $('hinweis').dataset.leise
+        ? `Gespeichert (${audio.duration.toFixed(1)} s) – aber sehr leise aufgenommen. Bitte etwas näher ans Handy (ca. 20 cm) oder lauter sprechen.`
+        : `Gespeichert (${audio.duration.toFixed(1)} s). Anhören oder weiter zum nächsten Text.`;
       zeigen();
     } catch (e) { $('hinweis').textContent = 'Speichern fehlgeschlagen: ' + e.message; }
   };
@@ -364,8 +391,9 @@ $('aufnehmen').onclick = aufnahmeUmschalten;
 $('zurueck').onclick = () => { if (!rekorder && nr > 0) { nr--; zeigen(); $('hinweis').textContent = ''; } };
 $('weiter').onclick = () => { if (!rekorder && nr < SKRIPT.length - 1) { nr++; zeigen(); $('hinweis').textContent = ''; } };
 $('anhoeren').onclick = async () => {
-  const b = await laden(nr); if (!b) return;
+  let b = await laden(nr); if (!b) return;
   if (rekorder) return;
+  b = await lauterMachen(nr, b);
   mikrofonFreigeben();
   if (spieler) { spieler.pause(); URL.revokeObjectURL(spieler.src); }
   spieler = new Audio(URL.createObjectURL(b));
@@ -381,7 +409,8 @@ $('exportieren').onclick = async () => {
   const kuerzel = ($('kuerzel').value || 'oma').replace(/[^a-z0-9_-]/gi, '') || 'oma';
   const dateien = [], zeilen = ['datei|stimmung|text'];
   for (const i of [...fertig].sort((a, b) => a - b)) {
-    const b = await laden(i); if (!b) continue;
+    let b = await laden(i); if (!b) continue;
+    b = await lauterMachen(i, b);
     const name = `${kuerzel}_${dateiname(i)}.wav`;
     dateien.push({ name, daten: new Uint8Array(await b.arrayBuffer()) });
     zeilen.push(`${name}|${SKRIPT[i][0]}|${SKRIPT[i][2].replace(/\n+/g, ' ')}`);
