@@ -1840,9 +1840,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     stimmeUIAktualisieren('🎤 Mikrofon wird angefragt … bitte „Erlauben“ tippen.');
     const warnung = setTimeout(() => stimmeUIAktualisieren(
       '🎤 Keine Mikrofon-Freigabe? In Safari auf „aA“ → Website-Einstellungen → Mikrofon: Erlauben, dann neu laden.'), 8000);
+    // iPhone: Im Modus "playback" (für Ton trotz Lautlos-Schalter) ist keine Aufnahme erlaubt → umschalten
+    try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) { /* ältere Geräte */ }
     try {
       mikro = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (e) {
+      try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e2) { /* egal */ }
       clearTimeout(warnung);
       stimmeUIAktualisieren('🎤 Mikrofon nicht erlaubt (' + (e.name || e) + '). In Safari: „aA“ → Website-Einstellungen → Mikrofon: Erlauben.');
       return;
@@ -1868,6 +1871,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   async function aufnahmeHochladen(typ) {
     clearInterval(aufnahmeUhr);
     if (mikro) mikro.getTracks().forEach(t => t.stop());
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* egal */ }
     rekorder = null;
     stimmeUI.zeit.textContent = '';
     stimmeUIAktualisieren('Stimme wird eingerichtet … (ca. 10–30 Sekunden)');
