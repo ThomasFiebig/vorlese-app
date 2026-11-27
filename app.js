@@ -1081,7 +1081,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     seiteFp: null,         // Bild-Fingerabdruck dazu (KI-Modus)
     seiteTexte: [],        // alle Texte auf diesem Bild
     gelesen: [],           // zuletzt gelesene Seitentexte (für Doppelseiten)
-    kiDrehung: 0,          // so weit wird das Kamerabild vor dem Senden gedreht (lernt die App)
+    kiDrehung: null,       // so weit wird das Kamerabild vor dem Senden gedreht (null = noch nicht gelernt)
     position: 0,           // aktueller Satz dieser Seite
     fertig: true,          // Seite zu Ende gelesen?
     pruefen: false,        // Texterkennung läuft gerade
@@ -1324,22 +1324,23 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           texte = bekannt.texte; quelle = 'Erinnerung';
         } else {
           try {
-            const modell = einstellungen.leser === 'ki-opus' ? 'opus' : 'haiku';
-            const gedreht = (grad) => (grad ? Texterkennung.drehen(canvas, grad) : canvas);
-            let bild = gedreht(app.kiDrehung);
-            let antwort = await KiLeser.lesen(bild, modell);
-            if (bild !== canvas) bild.width = bild.height = 0;
-            const noetig = Number(antwort.drehung || 0);
-            if (noetig) {
-              // Foto lag schief (Handy quer/hochkant, Bildschirmdrehung gesperrt): gerade drehen,
-              // merken und diese Seite einmal aufrecht neu lesen lassen – aufrecht liest die KI genauer.
-              app.kiDrehung = (app.kiDrehung + noetig) % 360;
-              bild = gedreht(app.kiDrehung);
+            let antwort;
+            if (app.kiDrehung === null) {
+              // Erste Seite: Opus erkennt zuverlässig, wie herum das Handy über dem Buch liegt,
+              // und liest auch gedrehte Fotos in richtiger Reihenfolge. Haiku verwechselt das.
+              antwort = await KiLeser.lesen(canvas, 'opus');
+              const d = Number(antwort.drehung || 0);
+              if (Logik.kiTexte(antwort).length) app.kiDrehung = d;   // nur lernen, wenn wirklich Text da war
+              quelle = KiLeser.info + `, Lage gelernt: ${d}°`;
+            } else {
+              // Danach: Foto selbst gerade drehen, dann liest das gewählte Modell (Standard Haiku) schnell und günstig
+              const modell = einstellungen.leser === 'ki-opus' ? 'opus' : 'haiku';
+              const bild = app.kiDrehung ? Texterkennung.drehen(canvas, app.kiDrehung) : canvas;
               antwort = await KiLeser.lesen(bild, modell);
               if (bild !== canvas) bild.width = bild.height = 0;
+              quelle = KiLeser.info + (app.kiDrehung ? `, gedreht ${app.kiDrehung}°` : '');
             }
             texte = Logik.kiTexte(antwort);
-            quelle = KiLeser.info + (app.kiDrehung ? `, gedreht ${app.kiDrehung}°` : '');
             Aufnahmen.merken(fp, texte);
           } catch (e) {
             app.fehler = 'KI: ' + (e && e.message || e) + ' → Offline-Texterkennung';
