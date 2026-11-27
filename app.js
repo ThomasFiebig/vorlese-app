@@ -963,9 +963,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       } catch (e) {
         if (nummer !== this.laufNummer) return false;
         if (e.status === 402 && this.art === 'oma') {
-          // Oma-Kontingent aufgebraucht → ab jetzt Thorsten fröhlich, Eltern können nachkaufen
-          this.status = 'Kontingent aufgebraucht → Thorsten';
+          // Oma-Guthaben aufgebraucht → kurz ansagen, ab jetzt Standardstimme, Eltern können nachkaufen
+          this.status = 'Guthaben aufgebraucht → Standardstimme';
           window.dispatchEvent(new Event('oma-leer'));
+          await Vorleser.piper.sprich('Dein Guthaben ist aufgebraucht, ich verwende jetzt die Standardstimme.', 0, () => {});
+          if (nummer !== this.laufNummer) return false;
         } else {
           // Kein Internet / ElevenLabs gestört → Thorsten liest weiter, damit das Kind nicht wartet
           this.status = 'Fehler: ' + (e && e.message || e) + ' → Thorsten';
