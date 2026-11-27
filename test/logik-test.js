@@ -231,12 +231,17 @@ test('Comic: Figurenstimmen, Action-Erzähler, gleiche Stimme fürs ganze Buch',
   let figuren = {};
   const a1 = seite('boesewicht');
   figuren = L.figurenAngleichen(a1, figuren);
-  assert.deepStrictEqual(figuren, { Dagobert: 'alter-grummel', Moneysac: 'boesewicht' });
-  assert.strictEqual(L.kiSeiten(a1)[0].vortrag, '{{action-erzaehler}} [loudly] KRATSCH.\n\n{{alter-grummel}} [grumpily] Gut!\n\n{{boesewicht}} Harhar!');
+  assert.deepStrictEqual(figuren, { Dagobert: 'alter-grummel#0', Moneysac: 'boesewicht#0' });
+  assert.strictEqual(L.kiSeiten(a1, 2)[0].vortrag, '{{action-erzaehler#2}} [loudly] KRATSCH.\n\n{{alter-grummel#0}} [grumpily] Gut!\n\n{{boesewicht#0}} Harhar!');
   // nächste Seite: KI ordnet Moneysac anders zu → bekannte Rolle bleibt
   const a2 = seite('mann');
   figuren = L.figurenAngleichen(a2, figuren);
-  assert.ok(L.kiSeiten(a2)[0].vortrag.includes('{{boesewicht}} Harhar!'));
+  assert.ok(L.kiSeiten(a2)[0].vortrag.includes('{{boesewicht#0}} Harhar!'));
+  // zweiter Bösewicht im selben Buch → andere Variante
+  const a3 = { stil: 'action', seiten: [{ art: 'comic', abschnitte: [{ sprecher: 'Panzerknacker', stimme: 'boesewicht', text: 'Her mit dem Geld!' }] }] };
+  figuren = L.figurenAngleichen(a3, figuren);
+  assert.strictEqual(figuren.Panzerknacker, 'boesewicht#1');
+  assert.deepStrictEqual(L.rolleAus('{{boesewicht#1}} Hallo'), { rolle: 'boesewicht#1', text: 'Hallo' });
   // lange Absätze behalten beim Aufteilen ihre Rolle
   const teile = L.absatzStuecke('{{butler}} ' + 'Ein langer Satz des Butlers. '.repeat(40), 300);
   assert.ok(teile.length > 1 && teile.every(t => t.startsWith('{{butler}} ')));

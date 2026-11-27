@@ -321,12 +321,12 @@ const Logik = (() => {
   }
 
   /** KI-Antwort → pro Buchseite { text (Wortlaut), vortrag (mit Regie-Anweisungen, Absätze durch Leerzeile) }. */
-  function kiSeiten(antwort) {
+  function kiSeiten(antwort, erzaehlerVariante = 0) {
     const satz = (t) => { t = t.trim(); return /[.!?…"“”»«']$/.test(t) ? t : t + '.'; };
     const seiten = (antwort && antwort.seiten) || [];
     // Eigene Figurenstimmen nur im Comic – im Bilderbuch liest die Erzählerin alles
     const comic = seiten.some(s => s.art === 'comic');
-    const erzaehler = antwort && antwort.stil === 'action' ? 'action-erzaehler' : 'oma';
+    const erzaehler = antwort && antwort.stil === 'action' ? `action-erzaehler#${erzaehlerVariante}` : 'oma';
     const rolle = (a) => (!comic || !a.stimme || a.stimme === 'erzaehler') ? erzaehler : a.stimme;
     return seiten
       .map(s => {
@@ -350,7 +350,11 @@ const Logik = (() => {
       for (const a of s.abschnitte || []) {
         const name = (a.sprecher || '').trim();
         if (!name || !a.stimme || a.stimme === 'erzaehler') continue;
-        if (neu[name]) a.stimme = neu[name]; else neu[name] = a.stimme;
+        if (neu[name]) { a.stimme = neu[name]; continue; }
+        // neue Figur: nächste freie Variante dieser Rolle (1. Bösewicht #0, 2. Bösewicht #1, …)
+        const basis = a.stimme.split('#')[0];
+        const schonDa = Object.values(neu).filter(r => r.split('#')[0] === basis).length;
+        a.stimme = neu[name] = `${basis}#${schonDa % 3}`;
       }
     }
     return neu;
@@ -358,13 +362,13 @@ const Logik = (() => {
 
   /** Absatz "{{rolle}} Text" → { rolle, text } */
   function rolleAus(absatz) {
-    const m = /^\{\{([a-z-]+)\}\}\s*/.exec(absatz || '');
+    const m = /^\{\{([a-z-]+(?:#\d+)?)\}\}\s*/.exec(absatz || '');
     return m ? { rolle: m[1], text: absatz.slice(m[0].length) } : { rolle: '', text: absatz || '' };
   }
 
   /** Regie-Anweisungen wie [whispers] entfernen (für Stimmen, die sie nicht verstehen). */
   function ohneRegie(text) {
-    return (text || '').replace(/\{\{[a-z-]+\}\}\s*/g, '').replace(/\[[^\]]{1,60}\]\s*/g, '').replace(/\s{2,}/g, ' ').trim();
+    return (text || '').replace(/\{\{[a-z-]+(?:#\d+)?\}\}\s*/g, '').replace(/\[[^\]]{1,60}\]\s*/g, '').replace(/\s{2,}/g, ' ').trim();
   }
 
   /** Für KI-Stimmen: absatzweise Stücke (bessere Betonung als Satz für Satz), höchstens maxLaenge. */
@@ -1313,6 +1317,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     kiDrehung: null,       // so weit wird das Kamerabild vor dem Senden gedreht (null = noch nicht gelernt)
     figuren: {},           // Figur → Stimmrolle (bleibt fürs ganze Buch gleich)
     comicModus: false,     // Comic erkannt → direkt mit Opus lesen
+    erzaehlerVariante: Math.floor(Math.random() * 3),   // Action-Erzähler wechselt von Buch zu Buch (pro Start)
     position: 0,           // aktueller Satz dieser Seite
     fertig: true,          // Seite zu Ende gelesen?
     pruefen: false,        // Texterkennung läuft gerade
@@ -1576,7 +1581,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             }
             if ((antwort.seiten || []).some(x => x.art === 'comic')) app.comicModus = true;   // ab jetzt direkt Opus
             app.figuren = Logik.figurenAngleichen(antwort, app.figuren);
-            const seitenKi = Logik.kiSeiten(antwort);
+            const seitenKi = Logik.kiSeiten(antwort, app.erzaehlerVariante);
             texte = seitenKi.map(x => x.text);
             vortraege = seitenKi.map(x => x.vortrag);
             Aufnahmen.merken(fp, texte, vortraege);
