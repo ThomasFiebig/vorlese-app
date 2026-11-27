@@ -1584,7 +1584,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             if (einstellungen.buchart === 'comic') { antwort.stil = 'action'; antwort.seiten.forEach(x => { if (x.art === 'text') x.art = 'comic'; }); }
             if (einstellungen.buchart !== 'bilderbuch' && (antwort.seiten || []).some(x => x.art === 'comic')) app.comicModus = true;   // ab jetzt direkt Opus
             if (!Logik.kiTexte(antwort).length) leerGrund = (antwort.seiten || []).some(x => x.art === 'bild') ? 'bild' : 'unscharf';
-            if (antwort.hinweis) app.fehler = 'KI-Hinweis: ' + antwort.hinweis;
+            // Hinweis steht schon in „Letzter Blick“ – kein FEHLER. Ist die Seite angeschnitten, sagt der Bär es an.
+            if (antwort.hinweis && /teilweise|angeschnitten|abgeschnitten|nicht (ganz|vollständig)|außerhalb/i.test(antwort.hinweis)) app.zuNah = true;
             app.figuren = Logik.figurenAngleichen(antwort, app.figuren);
             const seitenKi = Logik.kiSeiten(antwort, app.erzaehlerVariante);
             texte = seitenKi.map(x => x.text);
@@ -1684,6 +1685,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       return i >= 0 && alleVortraege && alleVortraege[i] ? alleVortraege[i] : t;
     };
     const vortrag = teile.map(vortragVon).join('\n\n');
+    if (app.zuNah) {
+      app.zuNah = false;
+      // höchstens alle 2 Minuten erinnern, sonst nervt es
+      if (!app.zuNahGesagt || Date.now() - app.zuNahGesagt > 120000) {
+        app.zuNahGesagt = Date.now();
+        await sag('Halte mich bitte ein bisschen höher, dann sehe ich beide Seiten ganz.', '📏 ?');
+      }
+    }
     let seite = null;
     try {
       seite = await Speicher.aehnlicheSeite(text);
