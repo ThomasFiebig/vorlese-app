@@ -377,10 +377,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
      Einstellungen (localStorage, mit Absicherung für private Fenster)
      ------------------------------------------------------------------- */
   const Einstellungen = {
-    standard: { tempo: 0.9, stimme: 'piper:0', empfindlichkeit: 5, vorschau: true, diagnose: true, leser: 'ki-opus' },
+    standard: { tempo: 0.9, stimme: 'piper:0', empfindlichkeit: 5, vorschau: true, diagnose: true, leser: 'ki-haiku' },
     laden() {
       try {
-        return { ...this.standard, ...JSON.parse(localStorage.getItem('vorlese-einstellungen') || '{}') };
+        const e = { ...this.standard, ...JSON.parse(localStorage.getItem('vorlese-einstellungen') || '{}') };
+        if (!e.leserGewaehlt) e.leser = this.standard.leser;   // Grundeinstellung Haiku, bis Eltern selbst wählen
+        return e;
       } catch (e) {
         return { ...this.standard };
       }
@@ -1606,7 +1608,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   });
   vorschauAnwenden();
   el.diagnoseWahl.addEventListener('change', () => { einstellungen.diagnose = el.diagnoseWahl.checked; speichern(); });
-  el.leserWahl.addEventListener('change', () => { einstellungen.leser = el.leserWahl.value; speichern(); });
+  el.leserWahl.addEventListener('change', () => { einstellungen.leser = el.leserWahl.value; einstellungen.leserGewaehlt = true; speichern(); });
 
   // "Cache leeren" mit zweitem Tipp zur Bestätigung (keine Browser-Dialoge)
   let leerenBestaetigen = false;
