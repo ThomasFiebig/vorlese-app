@@ -262,3 +262,5 @@ button { font: inherit; border: 0; cursor: pointer; }
 .marke { background: var(--sonne); color: #5a4300; font-size: 12px; padding: 2px 8px; border-radius: 8px; margin-left: 6px; }
 .lesetext { font-size: 16px; line-height: 1.5; color: #333; white-space: pre-line; }
 #aufnahmeZeit { align-self: center; font-weight: 700; }
+
+.stimmstatus { font-size: 16px; font-weight: 700; color: #2d6a4f; margin: 10px 0 6px; }

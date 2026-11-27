@@ -1836,10 +1836,18 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       rekorder.stop();
       return;
     }
-    if (!stimmeUI.einverstanden.checked) { stimmeUIAktualisieren('Bitte zuerst das Einverständnis bestätigen.'); return; }
+    if (!stimmeUI.einverstanden.checked) { stimmeUIAktualisieren('☝️ Bitte zuerst oben das Häkchen beim Einverständnis setzen.'); return; }
+    stimmeUIAktualisieren('🎤 Mikrofon wird angefragt … bitte „Erlauben“ tippen.');
+    const warnung = setTimeout(() => stimmeUIAktualisieren(
+      '🎤 Keine Mikrofon-Freigabe? In Safari auf „aA“ → Website-Einstellungen → Mikrofon: Erlauben, dann neu laden.'), 8000);
     try {
-      mikro = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true } });
-    } catch (e) { stimmeUIAktualisieren('Mikrofon nicht erlaubt: ' + (e.message || e)); return; }
+      mikro = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      clearTimeout(warnung);
+      stimmeUIAktualisieren('🎤 Mikrofon nicht erlaubt (' + (e.name || e) + '). In Safari: „aA“ → Website-Einstellungen → Mikrofon: Erlauben.');
+      return;
+    }
+    clearTimeout(warnung);
     const typ = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
     rekorder = new MediaRecorder(mikro, typ ? { mimeType: typ } : undefined);
     aufnahmeTeile = [];
@@ -1852,7 +1860,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       stimmeUI.zeit.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` + (s < 60 ? ' (mind. 1:00)' : ' ✓');
       if (s >= 150 && rekorder) rekorder.stop();   // nach 2,5 Minuten automatisch Schluss
     }, 500);
-    stimmeUIAktualisieren('Aufnahme läuft – lies den Text unten ruhig und freundlich vor.');
+    stimmeUIAktualisieren('🔴 Aufnahme läuft – lies den Igel-Text ruhig und freundlich vor.');
+    const lesetext = stimmeUI.box.querySelector('details');
+    if (lesetext) lesetext.open = true;
   });
 
   async function aufnahmeHochladen(typ) {
