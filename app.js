@@ -1306,6 +1306,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   Vorleser.waehle(einstellungen.stimme, einstellungen.tempo);
 
   const app = {
+    nochmalVersuche: 0,          // Wiederholungen nach unscharfem Bild oder Netzproblem
     zustand: 'start',      // start | schaut | denkt | liest | zurueck | pause
     pausiert: false,
     elternOffen: false,
@@ -1384,8 +1385,41 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     if (Ton.ctx && Ton.ctx.state !== 'running') Ton.ctx.resume().catch(() => {});
   });
 
+  /* ---------- Fortschritt beim Lesen einer Seite (KI) ---------- */
+  // Geschätzte Dauer je Modell, lernt aus den echten Zeiten (gleitender Mittelwert)
+  const LeseAnzeige = {
+    dauer: (() => { try { return JSON.parse(localStorage.getItem('vorlese-ki-dauer')) || {}; } catch (e) { return {}; } })(),
+    timer: null,
+    start(modell) {
+      const erwartet = this.dauer[modell] || (modell === 'opus' ? 12000 : 6000);
+      const t0 = Date.now();
+      clearInterval(this.timer);
+      const zeigen = () => {
+        // nähert sich 95 % an, springt erst beim Fertigwerden auf 100 %
+        const anteil = Math.min(0.95, 1 - Math.exp(-2.2 * (Date.now() - t0) / erwartet));
+        el.laden.hidden = false;
+        el.ladenBalken.classList.remove('unbestimmt');
+        el.ladenBalken.style.width = `${Math.max(3, anteil * 100)}%`;
+        el.ladenText.textContent = `Ich lese die Seite … ${Math.round(anteil * 100)} %`;
+      };
+      zeigen();
+      this.timer = setInterval(zeigen, 200);
+    },
+    stop(modell, ms) {
+      clearInterval(this.timer); this.timer = null;
+      if (modell && ms > 500) {
+        const alt = this.dauer[modell];
+        this.dauer[modell] = alt ? Math.round(alt * 0.7 + ms * 0.3) : ms;
+        try { localStorage.setItem('vorlese-ki-dauer', JSON.stringify(this.dauer)); } catch (e) { /* egal */ }
+      }
+      el.laden.hidden = true;
+    },
+    get aktiv() { return !!this.timer; },
+  };
+
   /* ---------- Ladeanzeige beim Start ---------- */
   function ladeAnzeigeAktualisieren() {
+    if (LeseAnzeige.aktiv) return;   // gerade wird eine Seite gelesen – deren Fortschritt zeigen
     const P = Vorleser.piper;
     const stimmeFertig = Vorleser.stimme !== P || P.status === 'bereit' || /^Fehler/.test(P.status);
     const ocrFertig = einstellungen.leser !== 'offline' || Texterkennung.status === 'bereit' || /^Fehler/.test(Texterkennung.status);
@@ -1568,7 +1602,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             if (app.kiDrehung === null) {
               // Erste Seite: Opus erkennt zuverlässig, wie herum das Handy über dem Buch liegt,
               // und liest auch gedrehte Fotos in richtiger Reihenfolge. Haiku verwechselt das.
+              if (!imHintergrund) LeseAnzeige.start('opus');
+              const tk = Date.now();
               antwort = await KiLeser.lesen(canvas, 'opus', app.figuren);
+              LeseAnzeige.stop('opus', Date.now() - tk);
               const d = Number(antwort.drehung || 0);
               if (Logik.kiTexte(antwort).length) app.kiDrehung = d;   // nur lernen, wenn wirklich Text da war
               quelle = KiLeser.info + `, Lage gelernt: ${d}°`;
@@ -1576,7 +1613,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               // Danach: Foto selbst gerade drehen, dann liest das gewählte Modell (Standard Haiku) schnell und günstig
               const modell = einstellungen.leser === 'ki-opus' || app.comicModus || einstellungen.buchart === 'comic' ? 'opus' : 'haiku';
               const bild = app.kiDrehung ? Texterkennung.drehen(canvas, app.kiDrehung) : canvas;
+              if (!imHintergrund) LeseAnzeige.start(modell);
+              const tk = Date.now();
               antwort = await KiLeser.lesen(bild, modell, app.figuren);
+              LeseAnzeige.stop(modell, Date.now() - tk);
               if (bild !== canvas) bild.width = bild.height = 0;
               quelle = KiLeser.info + (app.kiDrehung ? `, gedreht ${app.kiDrehung}°` : '');
             }
@@ -1592,6 +1632,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             vortraege = seitenKi.map(x => x.vortrag);
             Aufnahmen.merken(fp, texte, vortraege);
           } catch (e) {
+            LeseAnzeige.stop();
             app.fehler = 'KI: ' + (e && e.message || e) + ' → Offline-Texterkennung';
             leerGrund = 'netz';
             texte = null;
@@ -1643,10 +1684,21 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (vorher === 'zurueck') return setzeZustand('zurueck');
         if (app.seite && !app.fertig) return seiteLesen(app.position);
         el.maskottchen.classList.add('hinweis');
-        if (leerGrund === 'netz') {
-          await sag('Hoppla, ich komme gerade nicht ins Internet. Ich versuche es gleich nochmal.', '📶 ?');
-        } else if (leerGrund === 'unscharf') {
-          await sag('Ich kann die Seite nicht gut sehen. Halte mich bitte ruhig über das Buch.', '👀 ?');
+        if ((leerGrund === 'netz' || leerGrund === 'unscharf') && app.nochmalVersuche < 3) {
+          // Nicht auf Umblättern warten: sobald das Bild ruhig ist, dieselbe Seite nochmal ansehen
+          app.nochmalVersuche++;
+          if (leerGrund === 'netz') await sag('Hoppla, ich komme gerade nicht ins Internet. Ich versuche es gleich nochmal.', '📶 ?');
+          else await sag('Ich kann die Seite nicht gut sehen. Halte mich bitte ruhig über das Buch.', '👀 ?');
+          if (app.pausiert) return;
+          if (leerGrund === 'netz') await new Promise(r => setTimeout(r, 3000));
+          erkenner.zuruecksetzen(true);
+          Kamera.vergessen();
+          setzeZustand('schaut');
+          return;
+        }
+        app.nochmalVersuche = 0;
+        if (leerGrund === 'netz' || leerGrund === 'unscharf') {
+          await sag('Es klappt gerade nicht. Tipp auf mich, dann schaue ich nochmal.', '👆 ?');
         } else {
           await sag('Hier gibt es nur Bilder. Blätter weiter!', 'Blätter weiter! 📖');
         }
@@ -1671,6 +1723,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         return;
 
       case 'neueSeite':
+        app.nochmalVersuche = 0;
         Vorleser.stopp();
         return neueSeiteLesen(teile, texte ? fp : null, texte, vortraege);
     }
