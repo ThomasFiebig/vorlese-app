@@ -25,6 +25,11 @@
   .regie { color: var(--leise); font-size: 15px; margin: 4px 0 12px; font-style: italic; }
   .text { font-size: 26px; line-height: 1.4; font-family: Georgia, "Times New Roman", serif; white-space: pre-wrap; }
   .text.lang { font-size: 21px; }
+  .text { font-size: calc(26px * var(--gross, 1)); }
+  .text.lang { font-size: calc(21px * var(--gross, 1)); }
+  @media (min-width: 700px) { body { max-width: 900px; } .text { font-size: calc(36px * var(--gross, 1)); } .text.lang { font-size: calc(28px * var(--gross, 1)); } .regie { font-size: 18px; } }
+  .schrift { display: flex; gap: 6px; }
+  .schrift button { padding: 6px 12px; font-size: 15px; }
   .knoepfe { display: grid; grid-template-columns: 1fr 1.6fr 1fr; gap: 10px; margin-top: 16px; align-items: center; }
   button { font: inherit; border: none; border-radius: 14px; padding: 14px 10px; cursor: pointer; background: #ebe1d3; color: var(--text); }
   button:disabled { opacity: .4; }
@@ -58,6 +63,7 @@
 <body>
 <header>
   <h1>👵 Oma-Aufnahme</h1>
+  <span class="schrift"><button id="kleiner" aria-label="Schrift kleiner">A−</button><button id="groesser" aria-label="Schrift größer">A+</button></span>
   <span class="fortschritt" id="fortschritt">0 / 0</span>
 </header>
 <div class="balken"><div id="balken"></div></div>
@@ -404,6 +410,17 @@ $('anhoeren').onclick = async () => {
 };
 $('loeschen').onclick = async () => { await entfernen(nr); fertig.delete(nr); zeigen(); $('hinweis').textContent = 'Aufnahme gelöscht.'; };
 $('drucken').onclick = () => window.print();
+// Schriftgröße für die Sprecherin (wird auf dem Gerät gemerkt)
+let gross = 1;
+try { gross = Number(localStorage.getItem('oma-schrift')) || 1; } catch (e) { /* egal */ }
+function schrift(d) {
+  gross = Math.min(1.8, Math.max(0.7, Math.round((gross + d) * 10) / 10));
+  document.documentElement.style.setProperty('--gross', gross);
+  try { localStorage.setItem('oma-schrift', gross); } catch (e) { /* egal */ }
+}
+schrift(0);
+$('groesser').onclick = () => schrift(0.1);
+$('kleiner').onclick = () => schrift(-0.1);
 
 $('exportieren').onclick = async () => {
   const kuerzel = ($('kuerzel').value || 'oma').replace(/[^a-z0-9_-]/gi, '') || 'oma';
