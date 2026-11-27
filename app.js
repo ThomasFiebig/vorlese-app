@@ -1030,7 +1030,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const Aufnahmen = {
     liste: [],
     laden() {
-      try { this.liste = JSON.parse(localStorage.getItem('vorlese-aufnahmen') || '[]'); } catch (e) { this.liste = []; }
+      // v1 enthielt Lesungen aus gedrehten Fotos mit falscher Seitenreihenfolge → verwerfen
+      try { localStorage.removeItem('vorlese-aufnahmen'); } catch (e) { /* egal */ }
+      try { this.liste = JSON.parse(localStorage.getItem('vorlese-aufnahmen-v2') || '[]'); } catch (e) { this.liste = []; }
       const grenze = Date.now() - 30 * 86400000;
       this.liste = this.liste.filter(a => a.zeit > grenze);
     },
@@ -1042,9 +1044,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     merken(fp, texte) {
       this.liste.push({ fp, texte, zeit: Date.now() });
       if (this.liste.length > 300) this.liste.shift();
-      try { localStorage.setItem('vorlese-aufnahmen', JSON.stringify(this.liste)); } catch (e) { /* voll/privat */ }
+      try { localStorage.setItem('vorlese-aufnahmen-v2', JSON.stringify(this.liste)); } catch (e) { /* voll/privat */ }
     },
-    leeren() { this.liste = []; try { localStorage.removeItem('vorlese-aufnahmen'); } catch (e) { /* egal */ } },
+    leeren() { this.liste = []; try { localStorage.removeItem('vorlese-aufnahmen-v2'); } catch (e) { /* egal */ } },
   };
   Aufnahmen.laden();
 
