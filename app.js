@@ -317,10 +317,41 @@ const Logik = (() => {
 
   /** KI-Antwort → ein Vorlesetext pro Buchseite (in Lesereihenfolge). */
   function kiTexte(antwort) {
+    return kiSeiten(antwort).map(s => s.text);
+  }
+
+  /** KI-Antwort → pro Buchseite { text (Wortlaut), vortrag (mit Regie-Anweisungen, Absätze durch Leerzeile) }. */
+  function kiSeiten(antwort) {
     const satz = (t) => { t = t.trim(); return /[.!?…"“”»«']$/.test(t) ? t : t + '.'; };
     return ((antwort && antwort.seiten) || [])
-      .map(s => (s.abschnitte || []).map(a => a.text || '').filter(t => t.trim()).map(satz).join(' '))
-      .filter(t => t.trim());
+      .map(s => {
+        const ab = (s.abschnitte || []).filter(a => (a.text || '').trim());
+        return {
+          text: ab.map(a => satz(a.text)).join(' '),
+          vortrag: ab.map(a => satz(a.vortrag && a.vortrag.trim() ? a.vortrag : a.text)).join('\n\n'),
+        };
+      })
+      .filter(s => s.text.trim());
+  }
+
+  /** Regie-Anweisungen wie [whispers] entfernen (für Stimmen, die sie nicht verstehen). */
+  function ohneRegie(text) {
+    return (text || '').replace(/\[[^\]]{1,60}\]\s*/g, '').replace(/\s{2,}/g, ' ').trim();
+  }
+
+  /** Für KI-Stimmen: absatzweise Stücke (bessere Betonung als Satz für Satz), höchstens maxLaenge. */
+  function absatzStuecke(text, maxLaenge = 900) {
+    const stuecke = [];
+    for (const absatz of (text || '').split(/\n{2,}/).map(a => a.trim()).filter(Boolean)) {
+      if (absatz.length <= maxLaenge) { stuecke.push(absatz); continue; }
+      let aktuell = '';
+      for (const satz of inStueckeTeilen(absatz, maxLaenge)) {
+        if ((aktuell + ' ' + satz).trim().length > maxLaenge && aktuell) { stuecke.push(aktuell); aktuell = satz; }
+        else aktuell = (aktuell + ' ' + satz).trim();
+      }
+      if (aktuell) stuecke.push(aktuell);
+    }
+    return stuecke;
   }
 
   /**
@@ -358,7 +389,7 @@ const Logik = (() => {
     zuGrau, bildDifferenz, schwellenAusEmpfindlichkeit, UmblaetterErkenner,
     textAufbereiten, hatGenugText, normalisieren, hashText, aehnlichkeit,
     inStueckeTeilen, monatsSchluessel, ABO_GRENZEN, schaerfe, seitenEntscheidung,
-    fingerabdruck, hamming, kiTexte, kiEntscheidung,
+    fingerabdruck, hamming, kiTexte, kiSeiten, ohneRegie, absatzStuecke, kiEntscheidung,
   };
 })();
 
@@ -377,7 +408,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
      Einstellungen (localStorage, mit Absicherung für private Fenster)
      ------------------------------------------------------------------- */
   const Einstellungen = {
-    standard: { eigeneStimme: null, tempo: 0.9, stimme: 'piper:0', empfindlichkeit: 5, vorschau: true, diagnose: true, leser: 'ki-haiku' },
+    standard: { eigeneStimme: null, tempo: 0.9, stimme: 'oma', empfindlichkeit: 5, vorschau: true, diagnose: true, leser: 'ki-haiku' },
     laden() {
       try {
         const e = { ...this.standard, ...JSON.parse(localStorage.getItem('vorlese-einstellungen') || '{}') };
@@ -538,6 +569,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     async sprich(text, ab = 0, melden = () => {}) {
+      text = Logik.ohneRegie(text);
       if (!('speechSynthesis' in window)) return true;
       const lief = speechSynthesis.speaking || speechSynthesis.pending;
       this.stopp();
@@ -726,6 +758,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
      * @returns {boolean} true = bis zum Ende gelesen, false = unterbrochen
      */
     async sprich(text, ab = 0, melden = () => {}) {
+      text = Logik.ohneRegie(text);
       this.stopp();
       const nummer = ++this.laufNummer;
       await this.laden();
@@ -810,32 +843,42 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   })();
   AudioSpeicher.aufraeumen();
 
-  class EigeneStimme {
-    constructor() {
-      this.daten = null;        // { stimme, schein } aus den Einstellungen
+  /**
+   * KI-Stimme über ElevenLabs (Worker): art "oma" (Grundeinstellung, Kontingent) oder
+   * "eigen" (eigene Stimme, an dieses Gerät gebunden). Versteht Regie-Anweisungen (Betonung).
+   * Gesprochene Stücke bleiben auf diesem Gerät (30 Tage) → Wiederholen kostet nichts.
+   */
+  class ElevenStimme {
+    constructor(art) {
+      this.art = art;
+      this.daten = null;        // eigen: { stimme, schein }
+      this.mitRegie = true;
       this.tempo = 0.9;
       this.laufNummer = 0;
       this.quelle = null;
       this.status = 'bereit';
     }
 
+    bereit() { return this.art === 'oma' ? true : !!this.daten; }
     laden() { return Promise.resolve(); }
     async erzeugeAudio() { return null; }
 
-    /** Ein Textstück als AudioBuffer: erst aus dem Gerätespeicher, sonst vom Worker. */
     async holen(text, vorher, nachher) {
-      const k = `${this.daten.stimme}|${this.tempo}|${text}`;
-      let eintrag = await AudioSpeicher.holen(k);
+      const kennung = this.art === 'oma' ? 'oma' : this.daten.stimme;
+      const k = `${kennung}|${text}`;
+      const eintrag = await AudioSpeicher.holen(k);
       let blob = eintrag && eintrag.blob;
       if (!blob) {
         const r = await fetch(`${KI_BASIS}/sprechen`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...this.daten, geraet: geraeteKennung(), text, vorher, nachher, tempo: this.tempo / 0.9 }),
+          body: JSON.stringify({ ...(this.daten || {}), art: this.art, geraet: geraeteKennung(), text, vorher, nachher }),
         });
         if (!r.ok) {
           const j = await r.json().catch(() => ({}));
-          throw new Error(j.fehler || `Dienst ${r.status}`);
+          const f = new Error(j.fehler || `Dienst ${r.status}`);
+          f.status = r.status;
+          throw f;
         }
         blob = await r.blob();
         AudioSpeicher.ablegen(k, blob);
@@ -858,14 +901,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     async sprich(text, ab = 0, melden = () => {}) {
       this.stopp();
       const nummer = ++this.laufNummer;
-      if (!this.daten || !Ton.ctx) return Vorleser.piper.sprich(text, ab, melden);
-      const stuecke = Logik.inStueckeTeilen(text, 220);
+      if (!this.bereit() || !Ton.ctx) return Vorleser.piper.sprich(text, ab, melden);
+      const stuecke = Logik.absatzStuecke(text);
+      if (!stuecke.length) return true;
       const start = Math.min(ab, stuecke.length - 1);
-      const holeStueck = (i) => this.holen(stuecke[i], stuecke.slice(Math.max(0, i - 2), i).join(' '), stuecke.slice(i + 1, i + 3).join(' '));
+      const holeStueck = (i) => this.holen(stuecke[i], Logik.ohneRegie(stuecke[i - 1] || ''), Logik.ohneRegie(stuecke[i + 1] || ''));
+      let i = start;
       try {
-        // Satz i abspielen, währenddessen Satz i+1 holen
+        // Absatz i abspielen, währenddessen Absatz i+1 holen
         let naechstes = holeStueck(start);
-        for (let i = start; i < stuecke.length; i++) {
+        for (; i < stuecke.length; i++) {
           const puffer = await naechstes;
           if (nummer !== this.laufNummer) return false;
           melden(i);
@@ -877,10 +922,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         this.status = 'bereit';
         return true;
       } catch (e) {
-        // Kein Internet / ElevenLabs gestört → Thorsten liest weiter, damit das Kind nicht wartet
-        this.status = 'Fehler: ' + (e && e.message || e) + ' → Thorsten';
         if (nummer !== this.laufNummer) return false;
-        return Vorleser.piper.sprich(text, ab, melden);
+        if (e.status === 402 && this.art === 'oma') {
+          // Oma-Kontingent aufgebraucht → ab jetzt Thorsten fröhlich, Eltern können nachkaufen
+          this.status = 'Kontingent aufgebraucht → Thorsten';
+          window.dispatchEvent(new Event('oma-leer'));
+        } else {
+          // Kein Internet / ElevenLabs gestört → Thorsten liest weiter, damit das Kind nicht wartet
+          this.status = 'Fehler: ' + (e && e.message || e) + ' → Thorsten';
+        }
+        const rest = stuecke.slice(i).join('\n\n');
+        return Vorleser.piper.sprich(rest, 0, (j) => melden(i + j));
       }
     }
 
@@ -907,14 +959,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const Vorleser = {
     piper: new PiperStimme(),
     handy: new WebSpeechStimme(),
-    eigen: new EigeneStimme(),
+    eigen: new ElevenStimme('eigen'),
+    oma: new ElevenStimme('oma'),
     stimme: null,          // aktuell verwendete Stimme
     audio: null,
 
     /** Auswahl: "piper:<sprecher>" (Standard) oder "handy". */
     waehle(wert, tempo) {
       if (this.stimme) this.stimme.stopp();
-      if (wert === 'eigen' && this.eigen.daten) {
+      if (wert === 'oma') {
+        this.stimme = this.oma;
+      } else if (wert === 'eigen' && this.eigen.daten) {
         this.stimme = this.eigen;
       } else if (wert === 'handy') {
         this.stimme = this.handy;
@@ -923,10 +978,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const m = /^piper:(\d+)$/.exec(wert || '');
         this.piper.sprecher = m ? Number(m[1]) : 0;
       }
-      this.piper.tempo = this.handy.tempo = this.eigen.tempo = tempo;
+      this.piper.tempo = this.handy.tempo = this.eigen.tempo = this.oma.tempo = tempo;
     },
 
-    async vorlesen({ text, audio }, ab = 0, melden = () => {}) {
+    async vorlesen({ text, vortrag, audio }, ab = 0, melden = () => {}) {
       this.stopp();
       if (audio instanceof Blob) {
         const url = URL.createObjectURL(audio);
@@ -942,7 +997,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         this.audio = null;
         return true;
       }
-      return await this.stimme.sprich(text, ab, melden);
+      // KI-Stimmen bekommen die Vortragsfassung mit Betonung, Thorsten den reinen Text
+      return await this.stimme.sprich(this.stimme.mitRegie && vortrag ? vortrag : text, ab, melden);
     },
 
     stopp() {
@@ -1176,8 +1232,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       for (const a of this.liste) { const d = Logik.hamming(fp, a.fp); if (d < abstand) { abstand = d; bester = a; } }
       return abstand <= 6 ? bester : null;
     },
-    merken(fp, texte) {
-      this.liste.push({ fp, texte, zeit: Date.now() });
+    merken(fp, texte, vortraege = null) {
+      this.liste.push({ fp, texte, vortraege, zeit: Date.now() });
       if (this.liste.length > 300) this.liste.shift();
       try { localStorage.setItem('vorlese-aufnahmen-v3', JSON.stringify(this.liste)); } catch (e) { /* voll/privat */ }
     },
@@ -1204,7 +1260,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   const einstellungen = Einstellungen.laden();
   const erkenner = new Logik.UmblaetterErkenner(Logik.schwellenAusEmpfindlichkeit(einstellungen.empfindlichkeit));
-  if (!['handy', 'eigen'].includes(einstellungen.stimme) && !/^piper:/.test(einstellungen.stimme)) einstellungen.stimme = 'piper:0';
+  if (!['handy', 'eigen', 'oma'].includes(einstellungen.stimme) && !/^piper:/.test(einstellungen.stimme)) einstellungen.stimme = 'oma';
+  // Bisherige Grundeinstellung Thorsten → neue Grundeinstellung Oma (solange nicht selbst gewählt)
+  if (!einstellungen.stimmeGewaehlt && einstellungen.stimme === 'piper:0') einstellungen.stimme = 'oma';
   Vorleser.eigen.daten = einstellungen.eigeneStimme || null;
   Vorleser.waehle(einstellungen.stimme, einstellungen.tempo);
 
@@ -1354,6 +1412,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     setzeZustand('schaut');
     app.takt = setInterval(beobachten, 250); // ca. 4 Bilder pro Sekunde
 
+    // Thorsten als Reserve im Hintergrund laden, falls die Oma-/eigene Stimme ausfällt oder aufgebraucht ist
+    if (Vorleser.stimme !== Vorleser.piper) setTimeout(() => Vorleser.piper.laden().catch(() => {}), 3000);
+
     // Stimme fertig laden (beim allerersten Start einmalig ca. 77 MB)
     try {
       await stimmeBereit;
@@ -1448,16 +1509,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const imHintergrund = vorher === 'liest';
     if (!imHintergrund) setzeZustand('denkt');
     const t0 = performance.now();
-    let text = '', texte = null, quelle = '', fp = null;
+    let text = '', texte = null, vortraege = null, quelle = '', fp = null;
     try {
       if (einstellungen.leser !== 'offline') {
         // KI-Modus: erst schauen, ob wir das Bild schon kennen (kostet nichts), sonst KI fragen
         fp = fingerabdruckVon(canvas);
         const bekannt = Aufnahmen.finden(fp);
         if (app.seiteFp && Logik.hamming(fp, app.seiteFp) <= 10) {
-          texte = app.seiteTexte; quelle = 'gleiches Bild';
+          texte = app.seiteTexte; vortraege = app.seiteVortraege; quelle = 'gleiches Bild';
         } else if (bekannt) {
-          texte = bekannt.texte; quelle = 'Erinnerung';
+          texte = bekannt.texte; vortraege = bekannt.vortraege || null; quelle = 'Erinnerung';
         } else {
           try {
             let antwort;
@@ -1476,8 +1537,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               if (bild !== canvas) bild.width = bild.height = 0;
               quelle = KiLeser.info + (app.kiDrehung ? `, gedreht ${app.kiDrehung}°` : '');
             }
-            texte = Logik.kiTexte(antwort);
-            Aufnahmen.merken(fp, texte);
+            const seitenKi = Logik.kiSeiten(antwort);
+            texte = seitenKi.map(x => x.text);
+            vortraege = seitenKi.map(x => x.vortrag);
+            Aufnahmen.merken(fp, texte, vortraege);
           } catch (e) {
             app.fehler = 'KI: ' + (e && e.message || e) + ' → Offline-Texterkennung';
             texte = null;
@@ -1552,13 +1615,19 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
       case 'neueSeite':
         Vorleser.stopp();
-        return neueSeiteLesen(teile, texte ? fp : null, texte);
+        return neueSeiteLesen(teile, texte ? fp : null, texte, vortraege);
     }
   }
 
   /** Neue Seite: zählen, merken (nur Text, 30 Tage), von vorn vorlesen. */
-  async function neueSeiteLesen(teile, fp = null, alleTexte = null) {
+  async function neueSeiteLesen(teile, fp = null, alleTexte = null, alleVortraege = null) {
     const text = teile.join(' ');
+    // passende Vortragsfassung (Betonung) zu den gelesenen Teilen
+    const vortragVon = (t) => {
+      const i = alleTexte ? alleTexte.indexOf(t) : -1;
+      return i >= 0 && alleVortraege && alleVortraege[i] ? alleVortraege[i] : t;
+    };
+    const vortrag = teile.map(vortragVon).join('\n\n');
     let seite = null;
     try {
       seite = await Speicher.aehnlicheSeite(text);
@@ -1577,10 +1646,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       seite = { text, audio: null };
     }
     seite.teile = teile;
+    seite.vortrag = vortrag;
     app.seite = seite;
     app.letzteSeite = seite;
     app.seiteFp = fp;                       // Fingerabdruck der Aufnahme (KI-Modus)
     app.seiteTexte = alleTexte || teile;    // alles, was auf dem Bild zu sehen war
+    app.seiteVortraege = alleVortraege;
     app.gelesen.push(...teile);
     if (app.gelesen.length > 60) app.gelesen.splice(0, app.gelesen.length - 60);
     app.position = 0;
@@ -1631,7 +1702,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       `${app.zustand}${app.pruefen ? ' (prüft)' : ''} | ${z} | Satz ${app.position + 1}${app.fertig ? ' fertig' : ''} | ` +
       `Bewegung ${app.letzterDiff.toFixed(1)} ` +
       `(Grund ${erkenner.grund.toFixed(0)}, Ruhe < ${erkenner.effRuhe.toFixed(0)}, Blättern > ${erkenner.effBewegung.toFixed(0)}) | ` +
-      `Texterkennung: ${Texterkennung.status} | Stimme: ${Vorleser.stimme === Vorleser.handy ? 'Handy' : Vorleser.stimme === Vorleser.eigen ? 'eigene – ' + Vorleser.eigen.status : Vorleser.piper.status}` +
+      `Texterkennung: ${Texterkennung.status} | Stimme: ${Vorleser.stimme === Vorleser.handy ? 'Handy' : Vorleser.stimme === Vorleser.eigen ? 'eigene – ' + Vorleser.eigen.status : Vorleser.stimme === Vorleser.oma ? 'Oma – ' + Vorleser.oma.status : 'Thorsten – ' + Vorleser.piper.status}` +
       (app.ergebnis ? ` | Letzter Blick: ${app.ergebnis}` : '') +
       (app.fehler ? ` | FEHLER: ${app.fehler}` : '');
   }, 500);
@@ -1719,6 +1790,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     el.diagnoseWahl.checked = einstellungen.diagnose;
     el.leserWahl.value = einstellungen.leser;
     stimmeUIAktualisieren();
+    omaKontingentZeigen();
     stimmenListeFuellen();
     el.letzterText.textContent = app.letzteSeite ? `Zuletzt erkannt: ${app.letzteSeite.text}` : '';
     try {
@@ -1738,7 +1810,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       ['piper:5', 'Thorsten müde – Gute-Nacht-Stimme'],
       ['handy', 'Handy-Stimme (Notlösung)'],
     ].forEach(([wert, name]) => el.stimmeWahl.add(new Option(name, wert)));
-    if (einstellungen.eigeneStimme) el.stimmeWahl.add(new Option('Eigene Stimme', 'eigen'), 0);
+    el.stimmeWahl.add(new Option('Oma – Erzählstimme (Standard)', 'oma'), 0);
+    if (einstellungen.eigeneStimme) el.stimmeWahl.add(new Option('Eigene Stimme', 'eigen'), 1);
+    el.stimmeWahl.value = einstellungen.stimme;
     el.stimmeWahl.value = einstellungen.stimme;
   }
 
@@ -1752,6 +1826,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   });
   el.stimmeWahl.addEventListener('change', () => {
     einstellungen.stimme = el.stimmeWahl.value;
+    einstellungen.stimmeGewaehlt = true;
     Vorleser.waehle(einstellungen.stimme, einstellungen.tempo);
     speichern();
   });
@@ -1814,6 +1889,46 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     app.pausiert = false;
     app.letzteSeite = null;   // Testbild immer vorlesen
     await seiteVerarbeiten(c);
+  });
+
+  /* ---------- Oma-Stimme: Kontingent anzeigen, nachkaufen ---------- */
+  const omaUI = { text: $('omaKontingent'), kaufen: $('omaNachkaufen') };
+  async function omaKontingentZeigen() {
+    try {
+      const r = await fetch(`${KI_BASIS}/kontingent`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ geraet: geraeteKennung() }),
+      });
+      const k = await r.json();
+      if (!r.ok) throw new Error(k.fehler);
+      const seiten = (z) => Math.floor(z / 500);   // grob 500 Zeichen pro Bilderbuchseite
+      omaUI.text.textContent = !k.oma ? 'Oma-Stimme wird gerade eingerichtet – bis dahin liest Thorsten.'
+        : k.rest > 0 ? `Noch ca. ${seiten(k.rest)} Seiten mit der Oma-Stimme (diesen Monat ${seiten(Math.max(0, k.frei - k.verbraucht))} inklusive` + (k.guthaben ? `, ${seiten(k.guthaben)} nachgekauft)` : ')')
+        : 'Oma-Stimme für diesen Monat aufgebraucht – jetzt liest Thorsten. Nachkaufen?';
+    } catch (e) {
+      omaUI.text.textContent = 'Kontingent gerade nicht abrufbar (' + (e.message || e) + ').';
+    }
+  }
+  omaUI.kaufen.addEventListener('click', async () => {
+    omaUI.kaufen.disabled = true;
+    try {
+      const r = await fetch(`${KI_BASIS}/nachkaufen`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ geraet: geraeteKennung() }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.fehler);
+      if (einstellungen.stimme === 'oma') Vorleser.waehle('oma', einstellungen.tempo);   // zurück zur Oma
+      Vorleser.oma.status = 'bereit';
+      await omaKontingentZeigen();
+    } catch (e) {
+      omaUI.text.textContent = 'Nachkauf fehlgeschlagen: ' + (e.message || e);
+    } finally {
+      omaUI.kaufen.disabled = false;
+    }
+  });
+  window.addEventListener('oma-leer', () => {
+    // Für den Rest der Sitzung Thorsten fröhlich, damit nicht jede Seite erneut scheitert
+    Vorleser.waehle('piper:0', einstellungen.tempo);
+    if (app.elternOffen) omaKontingentZeigen();
   });
 
   /* ---------- Eigene Stimme aufnehmen ---------- */

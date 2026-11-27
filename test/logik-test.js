@@ -204,6 +204,21 @@ test('KI-Entscheidung: Doppelseite, links schon gelesen → nur rechts', () => {
   assert.strictEqual(E({ texte: [], seite: null, fertig: true }).entscheidung, 'leer');
 });
 
+test('Vortragsfassung: Seiten, Regie entfernen, Absatz-Stücke', () => {
+  const s = L.kiSeiten({ seiten: [{ position: 'einzeln', art: 'text', abschnitte: [
+    { sprecher: '', text: 'Es war einmal ein Igel', vortrag: '[softly] Es war einmal ein Igel…' },
+    { sprecher: 'Bär', text: '»Hallo!«, brummt der Bär.', vortrag: '[in a deep, grumbly voice] »Hallo!«, brummt der Bär.' },
+  ] }] });
+  assert.strictEqual(s[0].text, 'Es war einmal ein Igel. »Hallo!«, brummt der Bär.');
+  assert.strictEqual(s[0].vortrag, '[softly] Es war einmal ein Igel…\n\n[in a deep, grumbly voice] »Hallo!«, brummt der Bär.');
+  assert.strictEqual(L.ohneRegie(s[0].vortrag), 'Es war einmal ein Igel… »Hallo!«, brummt der Bär.');
+  assert.deepStrictEqual(L.absatzStuecke('A eins.\n\nB zwei.'), ['A eins.', 'B zwei.']);
+  const lang = L.absatzStuecke(('Ein Satz hier. ').repeat(120), 300);
+  assert.ok(lang.length > 1 && lang.every(x => x.length <= 300));
+  // ältere KI-Antwort ohne Vortrag → Wortlaut als Vortrag
+  assert.strictEqual(L.kiSeiten({ seiten: [{ abschnitte: [{ text: 'Hallo' }] }] })[0].vortrag, 'Hallo.');
+});
+
 test('Monatsschlüssel', () => {
   assert.strictEqual(L.monatsSchluessel(new Date(2026, 0, 5)), '2026-01');
   assert.strictEqual(L.monatsSchluessel(new Date(2026, 10, 30)), '2026-11');
