@@ -1430,6 +1430,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         await Speicher.seiteZaehlen();
         seite = { schluessel: Logik.hashText(text), text, audio: null, erstellt: Date.now() };
         await Speicher.ablegen(seite);
+      } else if (seite.text !== text) {
+        // Bekannte Seite (nur fürs Zählen): vorgelesen wird immer die frische Lesung in der
+        // aktuellen Reihenfolge – der Speicher vergleicht nur Wörter, nicht ihre Reihenfolge.
+        seite.text = text;
+        await Speicher.ablegen(seite);
       }
     } catch (e) {
       console.error('Speicher nicht verfügbar', e);
