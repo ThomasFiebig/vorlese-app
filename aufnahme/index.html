@@ -307,12 +307,21 @@ function listeBauen() {
   });
 }
 
+/* iPhone: Solange das Mikrofon offen ist, spielt Safari leise über die Hörmuschel (oder gar nicht).
+   Darum Mikrofon nur während der Aufnahme öffnen und danach wieder freigeben. */
+function sitzung(art) { try { if (navigator.audioSession) navigator.audioSession.type = art; } catch (e) { /* ältere Safari */ } }
+function mikrofonFreigeben() {
+  if (strom) { strom.getTracks().forEach(t => t.stop()); strom = null; }
+  sitzung('playback');
+}
 async function mikrofon() {
   if (strom) return;
+  sitzung('play-and-record');
   strom = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
-  ctx = new (window.AudioContext || window.webkitAudioContext)();
-  analyser = ctx.createAnalyser(); analyser.fftSize = 1024;
+  const ersteMal = !ctx;
+  if (!ctx) { ctx = new (window.AudioContext || window.webkitAudioContext)(); analyser = ctx.createAnalyser(); analyser.fftSize = 1024; }
   ctx.createMediaStreamSource(strom).connect(analyser);
+  if (!ersteMal) return;
   const daten = new Float32Array(analyser.fftSize);
   (function pegel() {
     analyser.getFloatTimeDomainData(daten);
@@ -334,6 +343,7 @@ async function aufnahmeUmschalten() {
   rekorder.onstop = async () => {
     const roh = new Blob(teile, { type: rekorder.mimeType });
     rekorder = null;
+    mikrofonFreigeben();
     $('aufnehmen').textContent = '● Aufnehmen'; $('aufnehmen').classList.remove('laeuft');
     $('hinweis').textContent = 'Wird gespeichert …';
     try {
@@ -355,8 +365,14 @@ $('zurueck').onclick = () => { if (!rekorder && nr > 0) { nr--; zeigen(); $('hin
 $('weiter').onclick = () => { if (!rekorder && nr < SKRIPT.length - 1) { nr++; zeigen(); $('hinweis').textContent = ''; } };
 $('anhoeren').onclick = async () => {
   const b = await laden(nr); if (!b) return;
-  if (spieler) spieler.pause();
-  spieler = new Audio(URL.createObjectURL(b)); spieler.play();
+  if (rekorder) return;
+  mikrofonFreigeben();
+  if (spieler) { spieler.pause(); URL.revokeObjectURL(spieler.src); }
+  spieler = new Audio(URL.createObjectURL(b));
+  spieler.volume = 1;
+  $('hinweis').textContent = 'Spielt ab … (nichts zu hören? Lautstärke hoch und Stummschalter an der Seite prüfen)';
+  spieler.onended = () => { $('hinweis').textContent = 'Passt es? Dann weiter zum nächsten Text.'; };
+  spieler.play().catch(e => { $('hinweis').textContent = 'Abspielen klappt nicht: ' + e.message; });
 };
 $('loeschen').onclick = async () => { await entfernen(nr); fertig.delete(nr); zeigen(); $('hinweis').textContent = 'Aufnahme gelöscht.'; };
 $('drucken').onclick = () => window.print();
