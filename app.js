@@ -661,6 +661,70 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const q = this.ctx.createBufferSource();
       q.buffer = b; q.connect(this.ctx.destination); q.start();
     },
+
+    frist(versprechen, ms) { return Promise.race([Promise.resolve(versprechen).catch(() => {}), new Promise(ok => setTimeout(ok, ms))]); },
+
+    /** Ton wieder in Gang bringen (iOS legt ihn z. B. nach Sperren, Anruf oder Kamerawechsel still). */
+    async wecken(neu = false) {
+      try { if (navigator.audioSession && navigator.audioSession.type === 'auto') navigator.audioSession.type = 'playback'; } catch (e) { /* egal */ }
+      if (this.ctx && this.ctx.state !== 'running') await this.frist(this.ctx.resume(), 1500);
+      if (neu || !this.ctx || this.ctx.state !== 'running') {
+        const alt = this.ctx;
+        this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+        if (alt) this.frist(alt.close(), 1000);
+        await this.frist(this.ctx.resume(), 1500);
+      }
+      return this.ctx.state === 'running';
+    },
+
+    /**
+     * Einen Tonpuffer abspielen. Bleibt der Ton stehen, wird er neu gestartet; geht das nicht,
+     * bittet der Bär um einen Tipp. Wartet nie ewig: stop() beendet auf jeden Fall.
+     */
+    spielen(puffer) {
+      let q = null, ende, vorbei = false, uhr = null, rest = 0, gespielt = 0, ab = 0, laeuft = false;
+      const fertig = new Promise(ok => { ende = ok; });
+      const schluss = () => {
+        if (vorbei) return;
+        vorbei = true;
+        clearInterval(uhr);
+        if (q) { q.onended = null; try { q.stop(); } catch (e) { /* schon beendet */ } }
+        ende();
+      };
+      const los = () => {
+        if (vorbei) return;
+        if (q) { q.onended = null; try { q.stop(); } catch (e) { /* egal */ } }
+        q = this.ctx.createBufferSource();
+        q.buffer = puffer;
+        q.connect(this.ctx.destination);
+        q.onended = schluss;
+        ab = this.ctx.currentTime;
+        q.start(0, gespielt);
+        rest = puffer.duration - gespielt;
+        laeuft = true;
+      };
+      let zuletzt = -1, steht = 0, versuche = 0;
+      uhr = setInterval(async () => {
+        if (vorbei || !laeuft) return;
+        const t = this.ctx.currentTime;
+        if (t - ab > rest + 1.5) return schluss();          // "Ende" wurde nicht gemeldet
+        if (t !== zuletzt && this.ctx.state === 'running') { zuletzt = t; steht = 0; return; }
+        if (++steht < 5) return;                            // 2 s Stillstand
+        laeuft = false; steht = 0; versuche++;
+        this.meldung = `stand still (${this.ctx.state}), Versuch ${versuche}`;
+        gespielt = Math.min(Math.max(0, gespielt + Math.max(0, t - ab)), Math.max(0, puffer.duration - 0.05));
+        const ok = await this.wecken(true);
+        if (vorbei) return;
+        if (!ok) window.dispatchEvent(new Event('ton-weg'));  // Tipp nötig
+        zuletzt = -1;
+        los();
+      }, 400);
+      (this.ctx.state === 'running' ? Promise.resolve(true) : this.wecken()).then(ok => {
+        if (!ok) window.dispatchEvent(new Event('ton-weg'));
+        los();
+      });
+      return { fertig, stop: schluss };
+    },
   };
 
   /** Lädt ein klassisches Skript einmalig nach. */
@@ -793,12 +857,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (nummer !== this.laufNummer || !samples.length || !Ton.ctx) return ok();
         const puffer = Ton.ctx.createBuffer(1, samples.length, this.konfig.audio.sample_rate);
         puffer.copyToChannel(samples, 0);
-        const q = Ton.ctx.createBufferSource();
-        q.buffer = puffer;
-        q.connect(Ton.ctx.destination);
-        q.onended = () => { if (this.quelle === q) this.quelle = null; ok(); };
+        const q = Ton.spielen(puffer);
         this.quelle = q;
-        q.start();
+        q.fertig.then(() => { if (this.quelle === q) this.quelle = null; ok(); });
       });
     }
 
@@ -922,7 +983,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const eintrag = await AudioSpeicher.holen(k);
       let blob = eintrag && eintrag.blob;
       if (!blob) {
+        const abbruch = new AbortController();
+        const zeit = setTimeout(() => abbruch.abort(), 15000);   // schwaches Netz: nicht ewig warten, dann liest Kerstin
+        try {
         const r = await fetch(`${KI_BASIS}/sprechen`, {
+          signal: abbruch.signal,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ...(this.daten || {}), art: this.art, rolle, geraet: geraeteKennung(), text, vorher, nachher }),
@@ -934,20 +999,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           throw f;
         }
         blob = await r.blob();
+        } finally { clearTimeout(zeit); }
         AudioSpeicher.ablegen(k, blob);
       }
-      return await Ton.ctx.decodeAudioData(await blob.arrayBuffer());
+      const puffer = await Ton.frist(Ton.ctx.decodeAudioData(await blob.arrayBuffer()), 8000);
+      if (!puffer) throw new Error('Ton nicht lesbar');
+      return puffer;
     }
 
     abspielen(puffer, nummer) {
       return new Promise((ok) => {
         if (nummer !== this.laufNummer || !Ton.ctx) return ok();
-        const q = Ton.ctx.createBufferSource();
-        q.buffer = puffer;
-        q.connect(Ton.ctx.destination);
-        q.onended = () => { if (this.quelle === q) this.quelle = null; ok(); };
+        const q = Ton.spielen(puffer);
         this.quelle = q;
-        q.start();
+        q.fertig.then(() => { if (this.quelle === q) this.quelle = null; ok(); });
       });
     }
 
@@ -969,10 +1034,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         };
         for (; i < stuecke.length; i++) {
           for (let j = i; j <= i + 3; j++) sichern(j);
+          this.status = `holt Stück ${i + 1}/${stuecke.length}`;
           const puffer = await vorrat.get(i);
           vorrat.delete(i);
           if (nummer !== this.laufNummer) return false;
           melden(i);
+          this.status = `spielt Stück ${i + 1}/${stuecke.length}`;
           await this.abspielen(puffer, nummer);
           if (nummer !== this.laufNummer) return false;
         }
@@ -1412,9 +1479,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   }
 
   // Jeder Tipp auf den Bildschirm weckt den Ton wieder (iOS stoppt ihn beim Sperren)
-  document.addEventListener('pointerdown', () => {
+  ['pointerdown', 'touchend', 'click'].forEach(art => document.addEventListener(art, () => {
     if (Ton.ctx && Ton.ctx.state !== 'running') Ton.ctx.resume().catch(() => {});
-  });
+  }));
+  window.addEventListener('ton-weg', () => blase('👆 Tipp mich für Ton', 8000));
 
   /* ---------- Fortschritt beim Lesen einer Seite (KI) ---------- */
   // Geschätzte Dauer je Modell, lernt aus den echten Zeiten (gleitender Mittelwert)
@@ -1678,6 +1746,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             if (!Logik.kiTexte(antwort).length) leerGrund = (antwort.seiten || []).some(x => x.art === 'bild') ? 'bild' : 'unscharf';
             // Hinweis steht schon in „Letzter Blick“ – kein FEHLER. Ist die Seite angeschnitten, sagt der Bär es an.
             if (antwort.hinweis && /teilweise|angeschnitten|abgeschnitten|nicht (ganz|vollständig)|außerhalb/i.test(antwort.hinweis)) app.zuNah = true;
+            if (/^KI:/.test(app.fehler)) app.fehler = '';   // hat wieder geklappt
             app.figuren = Logik.figurenAngleichen(antwort, app.figuren);
             const seitenKi = Logik.kiSeiten(antwort, app.erzaehlerVariante);
             texte = seitenKi.map(x => x.text);
@@ -1872,7 +1941,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       `${app.zustand}${app.pruefen ? ' (prüft)' : ''} | ${z} | Satz ${app.position + 1}${app.fertig ? ' fertig' : ''} | ` +
       `Bewegung ${app.letzterDiff.toFixed(1)} ` +
       `(Grund ${erkenner.grund.toFixed(0)}, Ruhe < ${erkenner.effRuhe.toFixed(0)}, Blättern > ${erkenner.effBewegung.toFixed(0)}) | ` +
-      `Texterkennung: ${Texterkennung.status} | Stimme: ${Vorleser.stimme === Vorleser.handy ? 'Handy' : Vorleser.stimme === Vorleser.eigen ? 'eigene – ' + Vorleser.eigen.status : Vorleser.stimme === Vorleser.oma ? 'Oma – ' + Vorleser.oma.status : 'Kerstin – ' + Vorleser.piper.status}` +
+      `Texterkennung: ${Texterkennung.status} | Ton: ${Ton.ctx ? Ton.ctx.state : 'aus'}${Ton.meldung ? ' – ' + Ton.meldung : ''} | Stimme: ${Vorleser.stimme === Vorleser.handy ? 'Handy' : Vorleser.stimme === Vorleser.eigen ? 'eigene – ' + Vorleser.eigen.status : Vorleser.stimme === Vorleser.oma ? 'Oma – ' + Vorleser.oma.status : 'Kerstin – ' + Vorleser.piper.status}` +
       (app.ergebnis ? ` | Letzter Blick: ${app.ergebnis}` : '') +
       (app.fehler ? ` | FEHLER: ${app.fehler}` : '');
   }, 500);
