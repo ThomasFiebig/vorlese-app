@@ -371,6 +371,24 @@ const Logik = (() => {
     return (text || '').replace(/\{\{[a-z-]+(?:#\d+)?\}\}\s*/g, '').replace(/\[[^\]]{1,60}\]\s*/g, '').replace(/\s{2,}/g, ' ').trim();
   }
 
+  /**
+   * Lautnummern für das gewählte Piper-Modell. Die Lautschrift zerlegt "ç" (wie in "ich") in c + Häkchen;
+   * kleine Modelle (Kerstin) kennen das Häkchen nicht und würden abstürzen → wieder zusammensetzen,
+   * unbekannte Laute weglassen.
+   */
+  function lautNummern(zeile, tabelle) {
+    const ids = (zeile && zeile.phoneme_ids) || [];
+    if (!zeile || !Array.isArray(zeile.phonemes) || !zeile.phonemes.length) {
+      const max = Math.max(...Object.values(tabelle).flat());
+      return ids.filter(i => i <= max);
+    }
+    const aus = [...(tabelle['^'] || []), ...(tabelle['_'] || [])];
+    for (const laut of zeile.phonemes.join('').normalize('NFC')) {
+      if (tabelle[laut] && !'^_$'.includes(laut)) aus.push(...tabelle[laut], ...(tabelle['_'] || []));
+    }
+    return [...aus, ...(tabelle['$'] || [])];
+  }
+
   /** Für KI-Stimmen: absatzweise Stücke (bessere Betonung als Satz für Satz), höchstens maxLaenge. */
   function absatzStuecke(text, maxLaenge = 900) {
     const stuecke = [];
@@ -423,7 +441,7 @@ const Logik = (() => {
     zuGrau, bildDifferenz, schwellenAusEmpfindlichkeit, UmblaetterErkenner,
     textAufbereiten, hatGenugText, normalisieren, hashText, aehnlichkeit,
     inStueckeTeilen, monatsSchluessel, ABO_GRENZEN, schaerfe, seitenEntscheidung,
-    fingerabdruck, hamming, kiTexte, kiSeiten, figurenAngleichen, rolleAus, ohneRegie, absatzStuecke, kiEntscheidung,
+    fingerabdruck, hamming, kiTexte, kiSeiten, figurenAngleichen, rolleAus, ohneRegie, absatzStuecke, lautNummern, kiEntscheidung,
   };
 })();
 
@@ -687,11 +705,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
      ------------------------------------------------------------------- */
   class PiperStimme {
     constructor() {
-      this.modell = 'stimmen/de_DE-thorsten_emotional-medium.onnx';
-      this.modellGroesse = 76745905;   // Bytes (für Prozent- und Restzeitanzeige)
+      this.modell = 'stimmen/de_DE-kerstin-low.onnx';
+      this.modellGroesse = 63104526;   // Bytes (für Prozent- und Restzeitanzeige)
       this.fortschritt = 0;            // 0–1 beim Herunterladen
       this.restSekunden = null;
-      this.sprecher = 0;        // 0 = fröhlich, 4 = neutral, 5 = müde (Gute-Nacht)
+      this.sprecher = 0;        // nur für Modelle mit mehreren Sprechern
       this.tempo = 0.9;         // < 1 = langsamer
       this.status = 'nicht geladen';
       this.laufNummer = 0;
@@ -729,7 +747,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const ergebnis = [];
       const basis = new URL('vendor/piper/', location.href).href;
       const modul = await this.phonemizer({
-        print: (zeile) => { try { ergebnis.push(JSON.parse(zeile).phoneme_ids); } catch (e) { /* keine Lautzeile */ } },
+        print: (zeile) => { try { ergebnis.push(Logik.lautNummern(JSON.parse(zeile), this.konfig.phoneme_id_map)); } catch (e) { /* keine Lautzeile */ } },
         printErr: () => {},
         locateFile: (f) => f.endsWith('.wasm') ? basis + 'piper_phonemize.wasm'
           : f.endsWith('.data') ? basis + 'piper_phonemize.data' : f,
@@ -969,8 +987,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           await Vorleser.piper.sprich('Dein Guthaben ist aufgebraucht, ich verwende jetzt die Standardstimme.', 0, () => {});
           if (nummer !== this.laufNummer) return false;
         } else {
-          // Kein Internet / ElevenLabs gestört → Thorsten liest weiter, damit das Kind nicht wartet
-          this.status = 'Fehler: ' + (e && e.message || e) + ' → Thorsten';
+          // Kein Internet / ElevenLabs gestört → Kerstin liest weiter, damit das Kind nicht wartet
+          this.status = 'Fehler: ' + (e && e.message || e) + ' → Kerstin';
         }
         const rest = stuecke.slice(i).join('\n\n');
         return Vorleser.piper.sprich(rest, 0, (j) => melden(i + j));
@@ -1005,7 +1023,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     stimme: null,          // aktuell verwendete Stimme
     audio: null,
 
-    /** Auswahl: "piper:<sprecher>" (Standard) oder "handy". */
+    /** Auswahl: "oma", "eigen", "piper:0" (Kerstin) oder "handy". */
     waehle(wert, tempo) {
       if (this.stimme) this.stimme.stopp();
       if (wert === 'oma') {
@@ -1016,8 +1034,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         this.stimme = this.handy;
       } else {
         this.stimme = this.piper;
-        const m = /^piper:(\d+)$/.exec(wert || '');
-        this.piper.sprecher = m ? Number(m[1]) : 0;
       }
       this.piper.tempo = this.handy.tempo = this.eigen.tempo = this.oma.tempo = tempo;
     },
@@ -1038,7 +1054,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         this.audio = null;
         return true;
       }
-      // KI-Stimmen bekommen die Vortragsfassung mit Betonung, Thorsten den reinen Text
+      // KI-Stimmen bekommen die Vortragsfassung mit Betonung, Kerstin den reinen Text
       return await this.stimme.sprich(this.stimme.mitRegie && vortrag ? vortrag : text, ab, melden);
     },
 
@@ -1221,22 +1237,34 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const KI_DIENST = 'https://vorlese-ki.news-3dbe51.workers.dev/lesen';
   const KiLeser = {
     info: '',
-    async lesen(canvas, modell, figuren = {}) {
-      // auf 1600 px verkleinern (Claude rechnet ohnehin nicht mit mehr), als JPEG senden
-      const m = Math.min(1, 1600 / Math.max(canvas.width, canvas.height));
+    /** Canvas auf höchstens `kante` Pixel verkleinern → JPEG als base64. */
+    alsJpeg(canvas, kante) {
+      const m = Math.min(1, kante / Math.max(canvas.width, canvas.height));
       const c = document.createElement('canvas');
       c.width = Math.round(canvas.width * m);
       c.height = Math.round(canvas.height * m);
-      c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
-      const bild = c.toDataURL('image/jpeg', 0.85).split(',')[1];
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(canvas, 0, 0, c.width, c.height);
+      const daten = c.toDataURL('image/jpeg', 0.85).split(',')[1];
       c.width = c.height = 0;
+      return daten;
+    },
+
+    async lesen(canvas, modell, figuren = {}) {
+      // Comic: großes Bild zum Abschreiben (Haiku) + kleines zum Zuordnen der Sprecher (Sonnet).
+      // Sonst ein Bild mit 1600 px.
+      const bilder = modell === 'comic'
+        ? { bild: this.alsJpeg(canvas, 1100), bildGross: this.alsJpeg(canvas, 2400) }
+        : { bild: this.alsJpeg(canvas, 1600) };
       const abbruch = new AbortController();
-      const zeit = setTimeout(() => abbruch.abort(), 60000);   // Comic mit Opus kann 15–25 s dauern
+      const zeit = setTimeout(() => abbruch.abort(), 60000);   // erste Seite mit Opus kann 15–25 s dauern
       try {
         const antwort = await fetch(KI_DIENST, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ bild, modell, figuren, buchart: einstellungen.buchart }),
+          // comicMitOpus false: Der Worker liest einen erkannten Comic nicht selbst neu – die App schickt dann das große Bild nach
+          body: JSON.stringify({ ...bilder, modell, figuren, buchart: einstellungen.buchart, comicMitOpus: false }),
           signal: abbruch.signal,
         });
         const daten = await antwort.json().catch(() => ({}));
@@ -1304,6 +1332,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   if (!['handy', 'eigen', 'oma'].includes(einstellungen.stimme) && !/^piper:/.test(einstellungen.stimme)) einstellungen.stimme = 'oma';
   // Bisherige Grundeinstellung Thorsten → neue Grundeinstellung Oma (solange nicht selbst gewählt)
   if (!einstellungen.stimmeGewaehlt && einstellungen.stimme === 'piper:0') einstellungen.stimme = 'oma';
+  if (/^piper:/.test(einstellungen.stimme)) einstellungen.stimme = 'piper:0';   // frühere Thorsten-Varianten → Kerstin
   Vorleser.eigen.daten = einstellungen.eigeneStimme || null;
   Vorleser.waehle(einstellungen.stimme, einstellungen.tempo);
 
@@ -1319,7 +1348,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     gelesen: [],           // zuletzt gelesene Seitentexte (für Doppelseiten)
     kiDrehung: null,       // so weit wird das Kamerabild vor dem Senden gedreht (null = noch nicht gelernt)
     figuren: {},           // Figur → Stimmrolle (bleibt fürs ganze Buch gleich)
-    comicModus: false,     // Comic erkannt → direkt mit dem Comic-Modell (Sonnet) lesen
+    comicModus: false,     // Comic erkannt → direkt den Comic-Weg nehmen
     erzaehlerVariante: Math.floor(Math.random() * 3),   // Action-Erzähler wechselt von Buch zu Buch (pro Start)
     position: 0,           // aktueller Satz dieser Seite
     fertig: true,          // Seite zu Ende gelesen?
@@ -1444,6 +1473,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     el.ladenBalken.style.width = anteil == null ? '' : `${Math.max(3, anteil * 100)}%`;
   }
 
+  /* ---------- Hinweis: Buch richtig hinlegen (bei jedem Start, über den ?-Knopf jederzeit) ---------- */
+  const hinweisEl = $('buchHinweis');
+  $('hinweisOk').addEventListener('click', () => { hinweisEl.hidden = true; });
+  $('hinweisKnopf').addEventListener('click', () => { hinweisEl.hidden = false; });
+
   /* ---------- Start ---------- */
   el.start.addEventListener('click', async () => {
     // iPhone: Ton muss durch einen Tipp "freigeschaltet" werden
@@ -1490,10 +1524,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     setzeZustand('schaut');
     app.takt = setInterval(beobachten, 250); // ca. 4 Bilder pro Sekunde
 
-    // Thorsten als Reserve im Hintergrund laden, falls die Oma-/eigene Stimme ausfällt oder aufgebraucht ist
+    // Kerstin als Reserve im Hintergrund laden, falls die Oma-/eigene Stimme ausfällt oder aufgebraucht ist
     if (Vorleser.stimme !== Vorleser.piper) setTimeout(() => Vorleser.piper.laden().catch(() => {}), 3000);
 
-    // Stimme fertig laden (beim allerersten Start einmalig ca. 77 MB)
+    // Stimme fertig laden (beim allerersten Start einmalig ca. 63 MB)
     try {
       await stimmeBereit;
     } catch (e) {
@@ -1506,7 +1540,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
     // Begrüßen nur, wenn nicht schon gelesen wird
     if (app.zustand === 'schaut' && !app.pruefen && !app.seite) {
-      await Vorleser.stimme.sprich('Hallo! Ich schaue jetzt in dein Buch.');
+      await Vorleser.stimme.sprich('Hallo! Leg dein Buch schön flach hin. Ich schaue jetzt hinein.');
     }
   });
 
@@ -1600,7 +1634,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           texte = bekannt.texte; vortraege = bekannt.vortraege || null; quelle = 'Erinnerung';
         } else {
           try {
-            let antwort;
+            let antwort, notlesung = false;
             if (app.kiDrehung === null) {
               // Erste Seite: Opus erkennt zuverlässig, wie herum das Handy über dem Buch liegt,
               // und liest auch gedrehte Fotos in richtiger Reihenfolge. Haiku verwechselt das.
@@ -1613,19 +1647,34 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               quelle = KiLeser.info + `, Lage gelernt: ${d}°`;
             } else {
               // Danach: Foto selbst gerade drehen, dann liest das gewählte Modell (Standard Haiku) schnell und günstig
-              // Comics liest Sonnet ("comic"): ordnet Sprechblasen zuverlässig zu, halb so teuer und schneller als Opus
+              // Comics ("comic"): Haiku schreibt ab, Sonnet ordnet die Figuren zu
               const modell = einstellungen.leser === 'ki-opus' ? 'opus' : (app.comicModus || einstellungen.buchart === 'comic' ? 'comic' : 'haiku');
               const bild = app.kiDrehung ? Texterkennung.drehen(canvas, app.kiDrehung) : canvas;
               if (!imHintergrund) LeseAnzeige.start(modell);
               const tk = Date.now();
               antwort = await KiLeser.lesen(bild, modell, app.figuren);
               LeseAnzeige.stop(modell, Date.now() - tk);
+              // Comic entdeckt, aber noch mit Haiku allein gelesen → Comic-Weg (großes Bild, Figuren zuordnen)
+              if (modell === 'haiku' && einstellungen.buchart !== 'bilderbuch' && antwort.seiten.some(x => x.art === 'comic')) {
+                if (!imHintergrund) LeseAnzeige.start('comic');
+                const tc = Date.now();
+                try {
+                  antwort = await KiLeser.lesen(bild, 'comic', app.figuren);
+                  LeseAnzeige.stop('comic', Date.now() - tc);
+                } catch (e) {
+                  LeseAnzeige.stop();   // Text von Haiku ist schon da – damit weiter, nächste Seite klappt es wieder
+                  notlesung = true;
+                }
+              } else if (modell === 'comic' && einstellungen.buchart === 'auto' && antwort.seiten.some(x => x.art === 'text')
+                         && !antwort.seiten.some(x => x.art === 'comic')) {
+                app.comicModus = false;   // anderes Buch: kein Comic mehr → nächste Seite wieder günstig mit Haiku
+              }
               if (bild !== canvas) bild.width = bild.height = 0;
               quelle = KiLeser.info + (app.kiDrehung ? `, gedreht ${app.kiDrehung}°` : '');
             }
             if (einstellungen.buchart === 'bilderbuch') antwort.seiten.forEach(x => { if (x.art === 'comic') x.art = 'text'; });
             if (einstellungen.buchart === 'comic') { antwort.stil = 'action'; antwort.seiten.forEach(x => { if (x.art === 'text') x.art = 'comic'; }); }
-            if (einstellungen.buchart !== 'bilderbuch' && (antwort.seiten || []).some(x => x.art === 'comic')) app.comicModus = true;   // ab jetzt direkt das Comic-Modell (Sonnet)
+            if (einstellungen.buchart !== 'bilderbuch' && (antwort.seiten || []).some(x => x.art === 'comic')) app.comicModus = true;   // ab jetzt direkt der Comic-Weg
             if (!Logik.kiTexte(antwort).length) leerGrund = (antwort.seiten || []).some(x => x.art === 'bild') ? 'bild' : 'unscharf';
             // Hinweis steht schon in „Letzter Blick“ – kein FEHLER. Ist die Seite angeschnitten, sagt der Bär es an.
             if (antwort.hinweis && /teilweise|angeschnitten|abgeschnitten|nicht (ganz|vollständig)|außerhalb/i.test(antwort.hinweis)) app.zuNah = true;
@@ -1633,7 +1682,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             const seitenKi = Logik.kiSeiten(antwort, app.erzaehlerVariante);
             texte = seitenKi.map(x => x.text);
             vortraege = seitenKi.map(x => x.vortrag);
-            Aufnahmen.merken(fp, texte, vortraege);
+            if (!notlesung && antwort.zuordnung !== false) Aufnahmen.merken(fp, texte, vortraege);   // Notlesungen nicht 30 Tage behalten
           } catch (e) {
             LeseAnzeige.stop();
             app.fehler = 'KI: ' + (e && e.message || e) + ' → Offline-Texterkennung';
@@ -1823,7 +1872,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       `${app.zustand}${app.pruefen ? ' (prüft)' : ''} | ${z} | Satz ${app.position + 1}${app.fertig ? ' fertig' : ''} | ` +
       `Bewegung ${app.letzterDiff.toFixed(1)} ` +
       `(Grund ${erkenner.grund.toFixed(0)}, Ruhe < ${erkenner.effRuhe.toFixed(0)}, Blättern > ${erkenner.effBewegung.toFixed(0)}) | ` +
-      `Texterkennung: ${Texterkennung.status} | Stimme: ${Vorleser.stimme === Vorleser.handy ? 'Handy' : Vorleser.stimme === Vorleser.eigen ? 'eigene – ' + Vorleser.eigen.status : Vorleser.stimme === Vorleser.oma ? 'Oma – ' + Vorleser.oma.status : 'Thorsten – ' + Vorleser.piper.status}` +
+      `Texterkennung: ${Texterkennung.status} | Stimme: ${Vorleser.stimme === Vorleser.handy ? 'Handy' : Vorleser.stimme === Vorleser.eigen ? 'eigene – ' + Vorleser.eigen.status : Vorleser.stimme === Vorleser.oma ? 'Oma – ' + Vorleser.oma.status : 'Kerstin – ' + Vorleser.piper.status}` +
       (app.ergebnis ? ` | Letzter Blick: ${app.ergebnis}` : '') +
       (app.fehler ? ` | FEHLER: ${app.fehler}` : '');
   }, 500);
@@ -1927,9 +1976,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   function stimmenListeFuellen() {
     el.stimmeWahl.innerHTML = '';
     [
-      ['piper:0', 'Thorsten fröhlich (Standard)'],
-      ['piper:4', 'Thorsten ruhig'],
-      ['piper:5', 'Thorsten müde – Gute-Nacht-Stimme'],
+      ['piper:0', 'Kerstin – ohne Internet (Sparstimme)'],
       ['handy', 'Handy-Stimme (Notlösung)'],
     ].forEach(([wert, name]) => el.stimmeWahl.add(new Option(name, wert)));
     el.stimmeWahl.add(new Option('Oma – Erzählstimme (Standard)', 'oma'), 0);
@@ -2003,7 +2050,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     if (!datei) return;
     const bild = await createImageBitmap(datei);
     const c = document.createElement('canvas');
-    const massstab = Math.min(1, 1600 / bild.width);
+    const massstab = Math.min(1, 3000 / Math.max(bild.width, bild.height));   // wie die Kamera, Comics brauchen viele Pixel
     c.width = Math.round(bild.width * massstab);
     c.height = Math.round(bild.height * massstab);
     c.getContext('2d').drawImage(bild, 0, 0, c.width, c.height);
@@ -2028,9 +2075,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const k = await r.json();
       if (!r.ok) throw new Error(k.fehler);
       const seiten = (z) => Math.floor(z / 500);   // grob 500 Zeichen pro Bilderbuchseite
-      omaUI.text.textContent = !k.oma ? 'Oma-Stimme wird gerade eingerichtet – bis dahin liest Thorsten.'
+      omaUI.text.textContent = !k.oma ? 'Oma-Stimme wird gerade eingerichtet – bis dahin liest Kerstin.'
         : k.rest > 0 ? `Noch ca. ${seiten(k.rest)} Seiten mit der Oma-Stimme (diesen Monat ${seiten(Math.max(0, k.frei - k.verbraucht))} inklusive` + (k.guthaben ? `, ${seiten(k.guthaben)} nachgekauft)` : ')')
-        : 'Oma-Stimme für diesen Monat aufgebraucht – jetzt liest Thorsten. Nachkaufen?';
+        : 'Oma-Stimme für diesen Monat aufgebraucht – jetzt liest Kerstin. Nachkaufen?';
     } catch (e) {
       omaUI.text.textContent = 'Kontingent gerade nicht abrufbar (' + (e.message || e) + ').';
     }
@@ -2053,7 +2100,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   });
   window.addEventListener('oma-leer', () => {
-    // Für den Rest der Sitzung Thorsten fröhlich, damit nicht jede Seite erneut scheitert
+    // Für den Rest der Sitzung Kerstin fröhlich, damit nicht jede Seite erneut scheitert
     Vorleser.waehle('piper:0', einstellungen.tempo);
     if (app.elternOffen) omaKontingentZeigen();
   });

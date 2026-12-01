@@ -252,4 +252,11 @@ test('Monatsschlüssel', () => {
   assert.strictEqual(L.monatsSchluessel(new Date(2026, 10, 30)), '2026-11');
 });
 
+test('Lautnummern: zerlegtes ç wird für kleine Modelle zusammengesetzt', () => {
+  const tabelle = { _: [0], '^': [1], $: [2], c: [16], 'ç': [40], a: [14] };
+  const zeile = { phonemes: ['a', 'c', '\u0327', '?'], phoneme_ids: [1, 0, 14, 0, 16, 0, 140, 0, 2] };
+  assert.deepStrictEqual(L.lautNummern(zeile, tabelle), [1, 0, 14, 0, 40, 0, 2]);
+  assert.deepStrictEqual(L.lautNummern({ phoneme_ids: [1, 0, 16, 140, 2] }, tabelle), [1, 0, 16, 2]);
+});
+
 console.log(`\n${ok} Tests bestanden${process.exitCode ? ', es gibt Fehler' : ''}.`);

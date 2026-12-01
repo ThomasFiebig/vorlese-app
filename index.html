@@ -20,6 +20,8 @@
     <svg viewBox="0 0 24 24"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-1.7-1l-.4-2.6h-4l-.4 2.6a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.5 7.5 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg>
   </button>
 
+  <button id="hinweisKnopf" aria-label="Hinweise zum Vorlesen">?</button>
+
   <main id="buehne" class="start">
 
     <!-- Maskottchen: zeigt den Zustand (schaut / denkt / liest / Pause / Hinweis) -->
@@ -88,6 +90,24 @@
     <!-- Diagnose-Zeile für Tests -->
     <div id="diagnose" hidden></div>
   </main>
+
+  <!-- Hinweis bei jedem Start: Buch flach und ganz im Bild (kein „nicht mehr anzeigen“) -->
+  <div id="buchHinweis" class="overlay" role="dialog" aria-modal="true" aria-labelledby="hinweisTitel">
+    <div class="karte hinweiskarte">
+      <h2 id="hinweisTitel">Leg das Buch flach hin</h2>
+      <div class="hinweisbilder" aria-hidden="true">
+        <svg viewBox="0 0 120 90"><rect x="46" y="4" width="28" height="15" rx="4" fill="#2d2a32"/><circle cx="60" cy="11.5" r="4" fill="#bfe9ff"/><path d="M50 21 L14 52 M70 21 L106 52" stroke="#4a90e2" stroke-width="2.5" stroke-dasharray="5 4"/><path d="M60 58 L60 82 L12 82 L12 56 Q36 52 60 58 Q84 52 108 56 L108 82 L60 82" fill="#fff" stroke="#2d2a32" stroke-width="3" stroke-linejoin="round"/><path d="M22 64h28M22 72h28M70 64h28M70 72h28" stroke="#9a96a3" stroke-width="2.5"/><circle cx="104" cy="16" r="13" fill="#2ecc71"/><path d="M98 16l5 5 8-10" fill="none" stroke="#fff" stroke-width="3.5"/></svg>
+        <svg viewBox="0 0 120 90"><path d="M12 84 Q30 34 60 78 Q90 34 108 84" fill="#fff" stroke="#2d2a32" stroke-width="3" stroke-linejoin="round"/><path d="M24 70q8-14 18-10M78 60q12-2 18 12" fill="none" stroke="#9a96a3" stroke-width="2.5"/><circle cx="104" cy="16" r="13" fill="#ff6b6b"/><path d="M98 10l12 12M110 10l-12 12" stroke="#fff" stroke-width="3.5"/></svg>
+      </div>
+      <ul>
+        <li>Beide Seiten flach und ganz im Bild</li>
+        <li>Gutes Licht, kein Schatten, keine Spiegelung</li>
+        <li>Finger weg vom Text, Handy ruhig halten</li>
+      </ul>
+      <p class="hinweis">Liegt das Buch gewölbt oder ist die Schrift schlecht zu erkennen, kann es zu Lesefehlern kommen.</p>
+      <button id="hinweisOk" class="knopf">Alles klar</button>
+    </div>
+  </div>
 
   <!-- Elternbereich: Rechenaufgabe -->
   <div id="elternTor" class="overlay" hidden>
